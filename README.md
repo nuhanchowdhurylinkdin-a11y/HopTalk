@@ -17,7 +17,7 @@ HopTalk is an Android-first, offline messaging app. Nearby phones find each othe
 
 ### Run the app from source
 
-You need Flutter with the Dart SDK version allowed by `pubspec.yaml` (`^3.13.1`), Android SDK platform 37, and an Android phone. The nearby peer-to-peer feature uses the Android-only `nearby_connections` plugin, so use Android for the full mesh experience. A physical phone is recommended because Bluetooth and LoRa gateway features are not available in a regular emulator.
+You need Flutter with the Dart SDK version allowed by `pubspec.yaml` (`^3.13.1`), Android SDK platform 37, and an Android phone. The nearby peer-to-peer feature uses the Android-only `nearby_connections` plugin, so use Android for the full mesh experience. A physical phone is recommended because Bluetooth, USB, and LoRa gateway features are not available in a regular emulator.
 
 1. Install Flutter and Android Studio or the Android command-line tools. Check the setup with `flutter doctor`.
 2. Clone the app repository and connect an Android phone with USB debugging enabled:
@@ -45,26 +45,11 @@ You need Flutter with the Dart SDK version allowed by `pubspec.yaml` (`^3.13.1`)
 
 ### Use the optional LoRa gateway
 
-LoRa requires a compatible ESP32 board and SX1278/RA-02 radio, with the HopTalk ESP32 gateway firmware flashed onto the board. In the app's **LoRa** tab, scan for and connect to the gateway. One phone connected to a board acts as that mesh group's gateway; other phones can send their encrypted packets to it over the phone mesh. Keep that gateway phone and ESP32 powered and connected while the group needs LoRa.
+LoRa requires a compatible ESP32 board and SX1278/RA-02 radio, with the HopTalk ESP32 gateway firmware flashed onto the board (you can flash it from the app, see [Flash ESP32 firmware](#flash-esp32-firmware)). In the app's **LoRa** tab, scan for and connect to the gateway. One phone connected to a board acts as that mesh group's gateway; other phones can send their encrypted packets to it over the phone mesh. Keep that gateway phone and ESP32 powered and connected while the group needs LoRa.
 
-When you message a contact who is not reachable through the phone mesh, and a gateway is known, HopTalk sends the message over LoRa automatically. For the other side to read it, that person needs your public key, so both people must have scanned each other's QR. All boards that should talk to each other must use identical radio settings.
+When you message a contact who is not reachable through the phone mesh, and a gateway is known, HopTalk sends the message over LoRa automatically. For the other side to read it, that person needs your public key, so both people must have scanned each other's QR. All boards that should talk to each other must use identical radio settings. Boards also repeat LoRa packets that are addressed to other users, so boards of different groups can extend each other's reach.
 
 The firmware project is maintained separately in the [HopTalk ESP32 repository](https://github.com/nuhanchowdhurylinkdin-a11y/HopTalk-esp32). Its README contains wiring, radio setup, build instructions, and the BLE protocol. The firmware and app must agree on packet format and BLE UUIDs.
-
-### Flash ESP32 firmware
-
-The app includes a merged firmware image at `assets/firmware/firmware_merged.bin`. It is built for a classic ESP32 with 4 MiB flash, DIO mode, and a 40 MHz flash clock. The flasher writes from offset `0x0`; do not use this image for a different board or partition layout without updating and checking the image and flasher settings.
-
-1. Connect the ESP32 to an Android phone using a USB OTG adapter and a data-capable cable. The board does not need to be connected over BLE first.
-2. In the app's **LoRa** tab, open **ESP32 Firmware** and tap **Flash**.
-3. Grant Android USB permission when prompted. If the board does not enter download mode automatically, hold **BOOT**, press **EN/RESET**, then release **BOOT** when syncing starts.
-4. Keep the board connected and powered until the app reports **Verified**. The app checks the written flash range with MD5 before reporting success.
-
-The bundled image is 4 MiB on disk, but its trailing `0xFF` padding is trimmed. The app rounds the write length up to a 4 KiB flash sector, so the default write is about 1.29 MiB. Flash areas beyond that range are left untouched.
-
-**Erase all flash before writing** is optional and off by default. Turn it on only if you want to clear all 4 MiB first; this removes existing firmware, NVS settings, and stored data, then writes the bundled image. The erase pass takes longer. If USB disconnects or power is lost during flashing, reconnect the board and run the flash again.
-
-The flasher starts at 115200 baud and attempts 460800 after syncing. It returns to 115200 and retries the reset/sync sequence if fast-mode commands time out. Progress and errors appear in the app and in the Flutter debug console with the `[EspFlasher]` prefix.
 
 ### What to expect
 
@@ -74,6 +59,87 @@ The flasher starts at 115200 baud and attempts 460800 after syncing. It returns 
 - LoRa has a much smaller payload than nearby messaging. The current packet format allows up to 147 UTF-8 bytes of message text before encryption and packet headers; longer messages may not fit over LoRa. Characters outside basic Latin take more than one byte (a Bengali character takes three), so fewer characters fit.
 - LoRa gives no delivery guarantee. A message can be lost, and the app does not retry it.
 - BLE and location permissions are required for discovery. Android may also ask for Nearby Wi-Fi permission, depending on the Android version.
+
+## Flash ESP32 firmware
+
+The app can write the HopTalk gateway firmware to an ESP32 over USB, so a board can be set up with only an Android phone and a USB OTG adapter. The firmware image is bundled in the app at `assets/firmware/firmware_merged.bin`. The flasher talks to the ESP32's built-in ROM bootloader; it does not need a computer.
+
+### Supported boards
+
+The flasher and the bundled image are made for one kind of board. Check this table before flashing.
+
+| Requirement | Detail |
+| --- | --- |
+| Chip | Classic ESP32 (for example an ESP-WROOM-32 development board). ESP32-S2, S3, C3, C6, and other chips are not supported. The app does not read the chip type, so it cannot warn you if you connect the wrong one. |
+| Flash size | 4 MiB. The image is built for DIO mode and a 40 MHz flash clock, and the flasher tells the ROM loader that the flash is 4 MiB. |
+| USB-to-serial chip | The board is found by its USB ID: CP210x (`10C4:EA60`), CH340 (`1A86:7523`), CH341 (`1A86:5523`), or FT232R (`0403:6001`). Boards that use another USB chip are reported as "No USB device found". The filter also accepts any Espressif USB ID (vendor `303A`), but boards with native USB are not supported by this image and reset sequence. |
+| Phone | Android with USB host (OTG) support, a USB OTG adapter, and a data-capable cable. If several matching boards are connected, the first one found is used. |
+| Wiring assumed by the firmware | RA-02 on GPIO 5 (CS), 14 (RST), 26 (DIO0), and the default SPI pins 18, 19, 23. See the firmware README. A board wired differently needs a firmware build with other pins, and therefore another image. |
+
+The image is written at flash offset `0x0` and contains the bootloader, partition table, and application. Do not use it for another board or partition layout without rebuilding the image and checking the flasher settings.
+
+### Steps
+
+1. Connect the ESP32 to the Android phone with a USB OTG adapter and a data cable. The board does not need to be connected over BLE first.
+2. In the app's **LoRa** tab, open **ESP32 Firmware** to reach the **Flash Firmware** screen. It shows the USB device, the size of the firmware file, and how much will be written.
+3. Optional: turn on **Erase all flash before writing** (see below).
+4. Tap **Start Flashing** and approve the Android USB permission when asked.
+5. Most boards enter download mode automatically. If syncing fails, hold **BOOT**, press **EN/RESET**, then release **BOOT** when syncing starts.
+6. Keep the board connected and powered until the app shows **Verified**. The board then restarts by itself and starts the gateway firmware.
+
+The screen stays awake while flashing. If you press back during flashing, the app asks for confirmation, because stopping in the middle can leave an incomplete firmware on the board. If USB disconnects or power is lost, reconnect the board and flash again.
+
+**Erase all flash before writing** is off by default. Turn it on only if you want to clear all 4 MiB first. This removes the existing firmware, NVS settings, and any stored data. The erase pass sends the whole 4 MiB to the board, so it takes much longer. The screen shows a rough time estimate that changes with this option.
+
+### What the flasher does
+
+1. Loads the bundled image and removes the empty `0xFF` bytes at its end, then rounds the length up to a 4 KiB flash sector. The write size therefore depends on the image; the screen shows the file size and the size that will be written. Flash areas beyond that range are left untouched, unless erase-all is on.
+2. Finds a matching USB device, asks for permission, and opens it at 115200 baud, 8N1.
+3. Resets the board into the ROM bootloader with the DTR and RTS lines (the usual auto-reset wiring of ESP32 boards) and syncs with it. This is tried up to 3 times with different timing before the app asks for the manual BOOT and EN/RESET sequence.
+4. Tries to switch to 460800 baud. If that fails or a later command times out, it resets, goes back to 115200, and continues. After two failed fast attempts, the flasher stays at 115200 for the rest of that session.
+5. Attaches the SPI flash, sets the flash parameters, and optionally erases all flash.
+6. Writes the image in 1 KiB blocks. A block that times out is retried up to 3 times.
+7. Asks the ESP32 for the MD5 of the written flash range and compares it with the MD5 of the image. A mismatch is reported as a failure.
+8. Sends the finish command, which restarts the board.
+
+The flasher uses the ROM loader only (no stub loader), so speed is limited. The ROM protocol uses SLIP framing and the commands sync, SPI attach, SPI set parameters, flash begin, flash data, flash end, change baud rate, and SPI flash MD5. See `lib/features/mesh_network/service/esp_flasher.dart`.
+
+The MD5 check shows that the bytes on the board match the image in the app. It does not prove who made the image.
+
+### Troubleshooting
+
+| What you see | What to try |
+| --- | --- |
+| "No USB device found" | Use a data cable (not charge-only) and a working OTG adapter. If the board uses a USB chip that is not in the table above, it will not be found. |
+| "USB permission denied or device could not be opened" | Unplug and replug the board and approve the Android permission. Try a powered OTG hub if the board draws too much power. |
+| "Could not connect to ESP32" | Hold BOOT, press EN/RESET, release BOOT when syncing starts. Some boards need this every time. |
+| A command "timed out" | Check the cable and power. The app retries at 115200 by itself. |
+| "Verification failed: flash content does not match" | Flash again. If it repeats, try erase-all, a different cable, or a different adapter. |
+| "USB disconnected during flashing" | Reconnect the board and flash again. |
+| "Firmware file not found in app" | The asset `assets/firmware/firmware_merged.bin` is missing from the build. Check `pubspec.yaml` and rebuild. |
+| Flashing says **Verified** but the board does not behave | The board is probably not a classic ESP32 with 4 MiB flash, or it is wired differently from the firmware's pins. |
+
+Press **Details / Log** in the error card to see the log, and **Copy log** to copy it. The log lines are also printed with the `[EspFlasher]` prefix.
+
+### Updating the bundled firmware image (maintainers)
+
+Build the firmware in the [HopTalk ESP32 repository](https://github.com/nuhanchowdhurylinkdin-a11y/HopTalk-esp32), merge the build output into one image, and replace the asset:
+
+```sh
+# In the firmware repository
+pio run
+
+# Merge the bootloader, partition table, boot_app0 and application.
+# esptool 4.x syntax; esptool 5 writes merge-bin instead of merge_bin.
+esptool.py --chip esp32 merge_bin -o firmware_merged.bin \
+  --flash_mode dio --flash_freq 40m --flash_size 4MB \
+  0x1000 .pio/build/esp32dev/bootloader.bin \
+  0x8000 .pio/build/esp32dev/partitions.bin \
+  0xe000 ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
+  0x10000 .pio/build/esp32dev/firmware.bin
+```
+
+Check the offsets against what `pio run -t upload -v` prints for your project. Copy the result to `assets/firmware/firmware_merged.bin` in the app repository, run a test flash on real hardware, and note the firmware commit it was built from (see `CONTRIBUTING.md`). Whenever the BLE commands, packet layout, pins, or radio settings change, the bundled image must be rebuilt.
 
 ## How HopTalk works
 
@@ -112,7 +178,7 @@ flowchart LR
 | `lib/features/mesh_network/models/` | `RouteEntry`, `QrContactData`, and `LoRaPacket` data types. |
 | `lib/features/permission/` | Permission-related feature files; check `lib/routes/app_routes.dart` for the active permission screen route. |
 | `assets/` | Onboarding art, avatars, app images, font, and `firmware/firmware_merged.bin` for the supported classic ESP32 board. |
-| `android/`, `ios/`, `macos/`, `linux/`, `windows/` | Flutter platform runner projects. Nearby Connections mesh currently targets Android. |
+| `android/`, `ios/`, `macos/`, `linux/`, `windows/` | Flutter platform runner projects. Nearby Connections mesh and USB flashing currently target Android. |
 
 ### Identity and contacts
 
@@ -271,9 +337,11 @@ A `SEEN` packet is a normal packet whose encrypted body is a JSON list of messag
 
 `ChatMessage` (Hive type 1) holds `messageId`, `senderId`, `targetId`, `body`, `timestamp`, `hopCount`, and `seen`. History is loaded in pages of 30 (newest first) and trimmed to the newest 2,000 messages per conversation. If a Hive box cannot be opened, for example because its key was lost, `ChatStorageService` deletes and recreates it, so that history is lost.
 
+The firmware flasher stores nothing: it reads the bundled asset, writes it to the board, and keeps its log only in memory while the screen is open.
+
 ## ESP32 and LoRa integration
 
-The companion [ESP32 firmware](https://github.com/nuhanchowdhurylinkdin-a11y/HopTalk-esp32) is not included in this app repository. Keep the app and firmware protocol in sync when changing BLE UUIDs, ID commands, packet fields, or limits.
+The companion [ESP32 firmware](https://github.com/nuhanchowdhurylinkdin-a11y/HopTalk-esp32) is not included in this app repository as source; the app bundles a compiled image of it (see [Flash ESP32 firmware](#flash-esp32-firmware)). Keep the app and firmware protocol in sync when changing BLE UUIDs, ID commands, packet fields, or limits.
 
 | Item | Current app/firmware contract |
 | --- | --- |
@@ -282,9 +350,15 @@ The companion [ESP32 firmware](https://github.com/nuhanchowdhurylinkdin-a11y/Hop
 | Board-to-phone TX characteristic (board notifies) | `718CEFEA-4CE7-4A32-BC46-8C24BC97BD7E` |
 | User ID list | Phone sends a snapshot bracketed by `0xF0` and `0xF1`; route changes use `0xA1` add or `0xA2` remove followed by a 16-character hexadecimal ID prefix. |
 | LoRa frame | 25-byte header plus encrypted body; byte 0 is message (`0x01`) or seen receipt (`0x02`), and the 8-byte receiver ID prefix starts at byte 17. |
-| Firmware packet size | 25 to 200 bytes. LoRa radio settings and queue limits are defined in the companion firmware's `include/ProjectConfig.h` and `src/LoRaRelay.cpp`. |
+| Firmware packet size | 25 to 200 bytes. The frequency, queue limit, and duplicate cache limit are in the companion firmware's `include/ProjectConfig.h`; spreading factor, bandwidth, and coding rate are set in `src/LoRaRelay.cpp`. |
 
-The board routes using receiver IDs and does not decrypt message content. Its radio queue and duplicate cache are in RAM, so they are cleared after restart. See the firmware README for wiring, radio limitations, and its complete protocol notes.
+The board routes using receiver IDs and does not decrypt message content. What it does with a received LoRa packet:
+
+- If the receiver ID is in the user list that the phone synced, the packet is sent to the connected phone over BLE and is not repeated. If no phone is connected, the packet is lost; the board does not store it.
+- Otherwise the packet is queued and repeated over LoRa, so every board also acts as a repeater for other users.
+- Duplicates are detected by comparing the whole packet against the last 100 distinct packets seen in the last 2 minutes. The frame has no hop count or TTL, so this cache is the only loop protection.
+
+The user list, the outgoing queue, and the duplicate cache are in RAM, so they are cleared after restart. The phone sends the user list snapshot again after connecting. See the firmware README for wiring, radio limitations, and its complete protocol notes.
 
 ### Phone to ESP32 over BLE
 
@@ -295,7 +369,7 @@ The board routes using receiver IDs and does not decrypt message content. Its ra
 3. **Discover services.** If the HopTalk service is missing, the Android GATT cache is cleared and discovery runs once more. This helps when the UUIDs of a board were changed and Android remembers the old service list.
 4. **Find characteristics** RX (writes) and TX (notifications) and enable notifications on TX.
 
-Every write must fit in `MTU - 3` bytes (244 bytes at MTU 247). Writes use write-with-response so each one is confirmed.
+Every write must fit in `MTU - 3` bytes (244 bytes at MTU 247). Writes use write-with-response so each one is confirmed. All boards advertise as `HopTalk-GW`, so the app lists them with their Bluetooth address.
 
 ### The user ID list
 
@@ -304,6 +378,22 @@ The board only forwards received radio frames whose receiver prefix is in its ID
 - **Snapshot:** `0xF0`, then one write per ID (16 lowercase hex characters as ASCII), then `0xF1`. The board replaces its list when it sees `0xF1`. A snapshot is sent when the ESP32 connects and when the mesh is (re)started.
 - **Delta:** after the snapshot, each routing table change is sent as one write: `0xA1` (add) or `0xA2` (remove) followed by the 16 characters.
 - The list contains the 16-character prefixes of every user in the routing table, including this phone's own ID. Deltas are queued and written one at a time, in order. If two different IDs share the same 16-character prefix, syncing is refused and the error is shown in the app.
+
+### How the board reads a BLE write
+
+The first byte of a write decides what it means. This is a contract with the firmware.
+
+| First byte | Meaning |
+| --- | --- |
+| `0x01` | LoRa message frame (25 to 200 bytes) |
+| `0x02` | LoRa seen receipt frame (25 to 200 bytes) |
+| `0xF0` | Start of a user ID snapshot |
+| `0xF1` | Commit of a user ID snapshot |
+| `0xA1` | Add one user ID (followed by 16 ASCII hex characters) |
+| `0xA2` | Remove one user ID (followed by 16 ASCII hex characters) |
+| ASCII hex digit | One user ID, only while a snapshot is in progress |
+
+While a snapshot is in progress the board reads every write that is not a LoRa frame or `0xF1` as an ID, so the app never sends add or remove commands in the middle of a snapshot.
 
 ### LoRa frame
 
@@ -356,17 +446,20 @@ sequenceDiagram
 | Routing table broadcast interval | 30 seconds |
 | Stored messages per conversation | 2,000 |
 | BLE write size | MTU minus 3 bytes |
+| Packets a board accepts per 2 minutes | 100 (the size of its duplicate cache; the 800 packet queue limit cannot be reached before this one) |
 
 Known limitations:
 
-- The mesh runs on Android only.
-- There is no delivery guarantee and no retransmission. LoRa radios are half-duplex and cannot hear while sending, so frames can be lost. A lost receipt looks the same as a lost message.
+- The mesh and the USB flasher run on Android only.
+- There is no delivery guarantee and no retransmission. LoRa radios are half-duplex and cannot hear while sending, so frames can be lost. A lost receipt looks the same as a lost message. A board also drops new packets, including packets for its own phone, while its 100-entry duplicate cache is full (entries expire after 2 minutes).
 - Receipts over LoRa are only sent when the recipient opens the chat, and only for the newest 5 messages per receipt.
 - Static key pairs mean there is no forward secrecy. Packet headers are not bound to the ciphertext (no associated data), and replay protection is limited to the duplicate cache.
 - Routing updates and mesh profiles are not authenticated. A connected peer can advertise false routes. Only QR-confirmed keys are pinned across restarts.
 - Over LoRa, message IDs and sender and receiver ID prefixes are visible to anyone in radio range.
 - The block list is not saved across app restarts.
 - The size limit for LoRa is enforced when the frame is encoded, which happens on the gateway phone.
+- The firmware flasher supports one board type: a classic ESP32 with 4 MiB flash and a USB chip from a short list. It does not detect the chip type or the flash size, so connecting a different chip can leave it with a firmware that does not start. It cannot back up or restore the firmware that is already on the board, and it does not use secure boot or flash encryption.
+- Stopping the flasher in the middle of a write leaves an incomplete firmware. Flash again to recover; the ROM bootloader stays available.
 - Please check applicable regulations for the radio frequency you use. This project does not provide legal guidance.
 
 ## Development commands
@@ -390,7 +483,9 @@ To build a release APK for Android:
 flutter build apk --release
 ```
 
-In debug builds, log lines are printed with the prefixes `[Mesh]`, `[ESP32 BLE]`, `[LoRaCodec]`, and `[EspFlasher]`. They are disabled in release builds.
+In debug builds, log lines are printed with the prefixes `[Mesh]`, `[ESP32 BLE]`, and `[LoRaCodec]`. They are disabled in release builds. The flasher writes `[EspFlasher]` lines with `debugPrint` and keeps them in its own log, which the app can show and copy, so do not put secrets in it.
+
+The flasher uses the `usb_serial` plugin for USB access, `crypto` for the MD5 check, and `wakelock_plus` to keep the screen on while flashing. Testing it needs a real phone and a real board.
 
 ## Contributing
 
@@ -398,4 +493,8 @@ Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before making a change. Protocol chang
 
 ## License
 
-The HopTalk application source in this repository is licensed under the **GNU General Public License v3.0 only** (`GPL-3.0-only`). See [`LICENSE`](LICENSE) for the full text. Third-party packages and assets may have separate licenses; consult their respective notices.
+The HopTalk application source in this repository is licensed under the **GNU General Public License v3.0 only** (`GPL-3.0-only`). See [`LICENSE`](LICENSE) for the full text. The `LICENSE` file is the unmodified GPL text and must stay unchanged. Source files may carry the line `// SPDX-License-Identifier: GPL-3.0-only`.
+
+The app ships a compiled copy of the ESP32 firmware as an asset. The firmware is licensed separately under `GPL-3.0-only` and its source is in the [HopTalk ESP32 repository](https://github.com/nuhanchowdhurylinkdin-a11y/HopTalk-esp32). Maintainers record which firmware commit each bundled image was built from (see `CONTRIBUTING.md`), so that the matching source can be found.
+
+Third-party packages and assets may have separate licenses; consult their respective notices, and check that a new dependency's license is compatible with GPL-3.0-only before adding it.
