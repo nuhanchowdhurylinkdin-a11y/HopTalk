@@ -1,0 +1,35 @@
+Firmware image: firmware_merged.bin
+Image size: 4,194,304 bytes
+SHA-256: 463b801f6c2be8ecf3a0327d1caf74f5619fcb436efa15572a3e56e7c63898f0
+
+Firmware repository source commit: unknown; not recorded for this image
+Firmware app build artifact timestamp: 2026-11-28 14:22:55 +06
+  This is the filesystem timestamp of .pio/build/esp32dev/firmware.bin,
+  not a recorded build log. The bundled image was added to the app repository
+  at 2026-11-28 16:18:33 +06.
+
+PlatformIO Core currently installed: 6.2.0
+  The version used to produce this existing image was not recorded.
+esptool currently installed through PlatformIO: 5.4.0
+  The version used to produce this existing image was not recorded.
+
+The bundled image's bootloader, partition table, boot_app0, and firmware
+sections match the corresponding files currently in the firmware repository's
+.pio/build/esp32dev directory. This confirms the image contents match those
+local build artifacts, but does not identify the exact source revision used.
+
+The firmware repository README documents this merge command. The exact command
+used for the existing image was not recorded:
+
+~/.platformio/packages/tool-esptool/esptool --chip esp32 merge-bin \
+  --flash-mode dio --flash-size 4MB --target-offset 0x0 --pad-to-size 4MB \
+  -o firmware_merged.bin \
+  0x1000 .pio/build/esp32dev/bootloader.bin \
+  0x8000 .pio/build/esp32dev/partitions.bin \
+  0xe000 ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
+  0x10000 .pio/build/esp32dev/firmware.bin
+
+The firmware repository's current HEAD is
+4abea1d0a7e0a4fd74dce078faac0bf0d6f66ea3. It is newer than the bundled image,
+so do not treat it as the image's source revision. Record the exact firmware
+commit, build date, tool versions, and merge command for future images.

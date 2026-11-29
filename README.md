@@ -91,6 +91,8 @@ The screen stays awake while flashing. If you press back during flashing, the ap
 
 **Erase all flash before writing** is off by default. Turn it on only if you want to clear all 4 MiB first. This removes the existing firmware, NVS settings, and any stored data. The erase pass sends the whole 4 MiB to the board, so it takes much longer. The screen shows a rough time estimate that changes with this option.
 
+**Known issue:** erase-all has not completed successfully on the tested CH340 board. The ROM loader returned error `0x06` at `FLASH_BEGIN` while starting the 4 MiB erase pass. Keep erase-all off unless you have confirmed it works with your board and USB adapter; a normal firmware write does not use this erase pass.
+
 ### What the flasher does
 
 1. Loads the bundled image and removes the empty `0xFF` bytes at its end, then rounds the length up to a 4 KiB flash sector. The write size therefore depends on the image; the screen shows the file size and the size that will be written. Flash areas beyond that range are left untouched, unless erase-all is on.
@@ -113,8 +115,9 @@ The MD5 check shows that the bytes on the board match the image in the app. It d
 | "No USB device found" | Use a data cable (not charge-only) and a working OTG adapter. If the board uses a USB chip that is not in the table above, it will not be found. |
 | "USB permission denied or device could not be opened" | Unplug and replug the board and approve the Android permission. Try a powered OTG hub if the board draws too much power. |
 | "Could not connect to ESP32" | Hold BOOT, press EN/RESET, release BOOT when syncing starts. Some boards need this every time. |
+| Erase-all fails with ROM error `0x06` | The full-chip erase has failed on a tested CH340 board. Turn erase-all off to write the firmware image, or try again only after checking the board, USB adapter, and power. |
 | A command "timed out" | Check the cable and power. The app retries at 115200 by itself. |
-| "Verification failed: flash content does not match" | Flash again. If it repeats, try erase-all, a different cable, or a different adapter. |
+| "Verification failed: flash content does not match" | Flash again. If it repeats, check the cable, adapter, and board power. |
 | "USB disconnected during flashing" | Reconnect the board and flash again. |
 | "Firmware file not found in app" | The asset `assets/firmware/firmware_merged.bin` is missing from the build. Check `pubspec.yaml` and rebuild. |
 | Flashing says **Verified** but the board does not behave | The board is probably not a classic ESP32 with 4 MiB flash, or it is wired differently from the firmware's pins. |
@@ -173,11 +176,12 @@ flowchart LR
 | `lib/features/chat/` | Chat UI/controller, paged message history, seen receipts, and encrypted local chat storage. |
 | `lib/features/qr/` | Creating/scanning contact QR codes and confirming a peer's public key fingerprint. |
 | `lib/features/mesh_network/controller/` | `MeshNetworkController` plus part files: `permissions_extension.dart`, `connections_extension.dart`, `messaging_extension.dart`, `routing_extension.dart`, `contacts_extension.dart`, `esp32_extension.dart`. |
+| `lib/features/mesh_network/controller/scanner_controller.dart` | Nearby-device screen state and scanning controls. |
 | `lib/features/mesh_network/service/` | `crypto_service.dart` (X25519/AES-GCM), `esp32_ble_service.dart` (BLE transport to the ESP32), `lora_codec.dart` (binary LoRa frames), `esp_flasher.dart` (USB serial ROM flasher and image trimming). |
 | `lib/features/mesh_network/views/screens/flash_firmware_screen.dart` | Firmware flashing UI, progress, erase option, verification result, and error logs. |
 | `lib/features/mesh_network/models/` | `RouteEntry`, `QrContactData`, and `LoRaPacket` data types. |
 | `lib/features/permission/` | Permission-related feature files; check `lib/routes/app_routes.dart` for the active permission screen route. |
-| `assets/` | Onboarding art, avatars, app images, font, and `firmware/firmware_merged.bin` for the supported classic ESP32 board. |
+| `assets/` | Onboarding art, avatars, app images, font, and the ESP32 firmware image plus its `firmware/BUILD_INFO.txt` provenance record. |
 | `android/`, `ios/`, `macos/`, `linux/`, `windows/` | Flutter platform runner projects. Nearby Connections mesh and USB flashing currently target Android. |
 
 ### Identity and contacts
@@ -467,8 +471,10 @@ Known limitations:
 ```sh
 flutter pub get
 flutter analyze
-flutter test
+flutter test test/esp_flasher_protocol_test.dart test/lora_codec_test.dart
 ```
+
+The test command above targets the current protocol and LoRa codec tests. `test/widget_test.dart` is currently empty, so it is not included.
 
 To run on a connected Android phone:
 
@@ -483,7 +489,7 @@ To build a release APK for Android:
 flutter build apk --release
 ```
 
-In debug builds, log lines are printed with the prefixes `[Mesh]`, `[ESP32 BLE]`, and `[LoRaCodec]`. They are disabled in release builds. The flasher writes `[EspFlasher]` lines with `debugPrint` and keeps them in its own log, which the app can show and copy, so do not put secrets in it.
+`[Mesh]`, `[ESP32 BLE]`, and `[LoRaCodec]` console logs are guarded by debug-mode checks. The flasher writes `[EspFlasher]` lines through `debugPrint` and keeps them in its own log, which the app can show and copy. Do not put secrets in any log.
 
 The flasher uses the `usb_serial` plugin for USB access, `crypto` for the MD5 check, and `wakelock_plus` to keep the screen on while flashing. Testing it needs a real phone and a real board.
 

@@ -1,4 +1,4 @@
-package com.example.hop_talk
+package com.lora.hoptalk
 
 import io.flutter.embedding.android.FlutterActivity
 
