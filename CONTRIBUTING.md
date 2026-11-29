@@ -46,6 +46,7 @@ Thanks for taking time to improve HopTalk. This project includes Flutter app cod
 | `routing_extension.dart` | Routing table, route updates, gateway selection. |
 | `contacts_extension.dart` | QR payload creation and parsing, saving and loading QR contacts. |
 | `esp32_extension.dart` | ESP32 connection state, user ID list sync, LoRa send and receive, ID prefix expansion. |
+| `scanner_controller.dart` | Nearby-device screen state and scanning controls. This is a separate controller, not a `MeshNetworkController` part. |
 
 Rules to follow when editing these files:
 
@@ -113,7 +114,7 @@ The app contains a USB flasher (`lib/features/mesh_network/service/esp_flasher.d
 1. Make the firmware change and build it in the firmware repository (`pio run`).
 2. Merge the build output into one image and copy it over `assets/firmware/firmware_merged.bin`. The README shows the merge command. Check the offsets against `pio run -t upload -v`.
 3. Flash the new image with the app to a real board, confirm that it reports **Verified**, and check that the board connects to the app over BLE and passes a LoRa message.
-4. Record where the image came from in `assets/firmware/BUILD_INFO.txt`: the firmware repository commit hash, the build date, the PlatformIO and esptool versions, and the exact merge command. The app ships the compiled firmware, so the matching source must be easy to find.
+4. Record where the image came from in `assets/firmware/BUILD_INFO.txt`: the firmware repository commit hash, the build date, the PlatformIO and esptool versions, and the exact merge command. If any detail is not known for an existing image, mark it as unknown rather than guessing; record all of them when building the next image.
 5. Mention the new commit hash and any protocol change in the pull request.
 
 Rebuild the bundled image whenever BLE commands, packet layout, pins, or radio settings change in the firmware. If the image is committed with its flash padding, it is about 4 MiB. The flasher trims trailing `0xFF` bytes, so a merge without padding works equally well and keeps the repository smaller.
@@ -154,8 +155,10 @@ Do not weaken validation to make a test pass, and do not store private keys outs
    ```sh
    flutter pub get
    flutter analyze
-   flutter test
+   flutter test test/esp_flasher_protocol_test.dart test/lora_codec_test.dart
    ```
+
+   These are the current runnable test files. `test/widget_test.dart` is empty and is not included; add a real widget test before listing it in the test command.
 
 4. For app changes involving Nearby Connections, BLE, permissions, USB, or LoRa, check on Android hardware when possible. For firmware changes, run its PlatformIO build and include hardware details if tested.
 
@@ -180,7 +183,7 @@ For changes that touch the ESP32 path, check what applies and report the results
 - Send several messages quickly and check that none are lost between the phone, the board queue, and the radio. Watch the board's serial log for `Queue or duplicate cache full` and `Duplicate cache full` lines.
 - Disconnect and reconnect the phone and check that the board receives a fresh user ID snapshot.
 - Check that a board repeats a packet for an unknown receiver once, and does not repeat it again within 2 minutes.
-- For flasher changes: flash with and without erase-all, with automatic reset and with the manual BOOT sequence, unplug the board during a write and check the error message, and confirm that the flashed board starts and connects over BLE. Name the board and USB chip you used.
+- For flasher changes: flash with and without erase-all, with automatic reset and with the manual BOOT sequence, unplug the board during a write and check the error message, and confirm that the flashed board starts and connects over BLE. Erase-all has returned ROM error `0x06` at `FLASH_BEGIN` on a tested CH340 board; report whether it succeeds on the board you use. Name the board and USB chip you used.
 - Note the board model, radio module, frequency, spreading factor, bandwidth, and distance used.
 
 In debug builds, the chat screen has a "Force LoRa" toggle that sends over LoRa even when a mesh route exists. This is useful when testing with two phones that are close together.

@@ -27,7 +27,7 @@
     <uses-permission android:name="android.permission.CAMERA" />
 
     <application
-        android:label="hop_talk"
+        android:label="HopTalk"
         android:name="${applicationName}"
         android:icon="@mipmap/launcher_icon">
         <activity
