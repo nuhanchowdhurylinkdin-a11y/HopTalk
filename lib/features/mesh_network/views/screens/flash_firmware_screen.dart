@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 import 'package:hop_talk/core/utils/helpers/app_helpers.dart';
 import 'package:hop_talk/core/utils/helpers/screen_utils.dart';
 import 'package:hop_talk/features/mesh_network/service/esp_flasher.dart';
+import 'package:usb_serial/usb_serial.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 class FlashFirmwareScreen extends StatefulWidget {
@@ -71,6 +72,19 @@ class _FlashFirmwareScreenState extends State<FlashFirmwareScreen> {
 
   Future<void> _startFlashing() async {
     if (_isFlashing || _firmwareInfo == null) return;
+    UsbDevice? selectedDevice;
+    try {
+      final List<UsbDevice> devices = await UsbSerial.listDevices();
+      if (!mounted) return;
+      if (devices.length > 1) {
+        selectedDevice = await _chooseUsbDevice(devices);
+        if (selectedDevice == null || !mounted) return;
+      } else if (devices.length == 1) {
+        selectedDevice = devices.single;
+      }
+    } catch (_) {}
+    if (!mounted) return;
+
     setState(() {
       _event = null;
       _error = null;
@@ -88,7 +102,7 @@ class _FlashFirmwareScreenState extends State<FlashFirmwareScreen> {
     }
 
     _flashSubscription = _flasher
-        .flash(eraseAllFlash: _eraseAllFlash)
+        .flash(eraseAllFlash: _eraseAllFlash, selectedDevice: selectedDevice)
         .listen(
           _onFlashEvent,
           onError: (Object error) {
@@ -113,6 +127,59 @@ class _FlashFirmwareScreenState extends State<FlashFirmwareScreen> {
             unawaited(WakelockPlus.disable());
           },
         );
+  }
+
+  Future<UsbDevice?> _chooseUsbDevice(List<UsbDevice> devices) {
+    return showDialog<UsbDevice>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Select ESP32 USB device'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: double.maxFinite,
+              height: (devices.length * 72.0).clamp(72.0, 360.0).toDouble(),
+              child: ListView(
+                shrinkWrap: true,
+                children: devices
+                    .map(
+                      (UsbDevice device) => ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.usb),
+                        title: Text(_usbDeviceLabel(device)),
+                        subtitle: Text(_usbDeviceId(device)),
+                        onTap: () => Navigator.of(context).pop(device),
+                      ),
+                    )
+                    .toList(growable: false),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            style: TextButton.styleFrom(foregroundColor: _buttonForeground),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _usbDeviceLabel(UsbDevice device) {
+    final String name = [device.manufacturerName, device.productName]
+        .whereType<String>()
+        .where((String value) => value.trim().isNotEmpty)
+        .join(' ');
+    return name.isEmpty ? device.deviceName : name;
+  }
+
+  String _usbDeviceId(UsbDevice device) {
+    final String vid = (device.vid ?? 0).toRadixString(16).padLeft(4, '0');
+    final String pid = (device.pid ?? 0).toRadixString(16).padLeft(4, '0');
+    return 'VID:PID $vid:$pid';
   }
 
   void _onFlashEvent(FlashEvent event) {

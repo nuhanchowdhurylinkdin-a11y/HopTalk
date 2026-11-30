@@ -15,6 +15,7 @@ const bool kTrimTrailingFF = true;
 const String firmwareAssetPath = 'assets/firmware/firmware_merged.bin';
 
 const int _syncOpcode = 0x08;
+const int _readRegisterOpcode = 0x0A;
 const int _flashBeginOpcode = 0x02;
 const int _flashDataOpcode = 0x03;
 const int _flashEndOpcode = 0x04;
@@ -22,6 +23,11 @@ const int _spiSetParamsOpcode = 0x0B;
 const int _spiAttachOpcode = 0x0D;
 const int _changeBaudRateOpcode = 0x0F;
 const int _spiFlashMd5Opcode = 0x13;
+const int _chipDetectMagicRegister = 0x40001000;
+const int _classicEsp32MagicValue = 0x00F01D83;
+const MethodChannel _usbDiagnosticsChannel = MethodChannel(
+  'com.lora.hoptalk/usb_diagnostics',
+);
 
 enum FlashStage {
   findingDevice,
@@ -79,6 +85,64 @@ class FirmwareImageInfo {
 
   final int originalSize;
   final int flashSize;
+}
+
+class UsbHostDeviceInfo {
+  const UsbHostDeviceInfo({
+    required this.deviceName,
+    required this.vendorId,
+    required this.productId,
+    required this.interfaceClasses,
+    this.manufacturerName,
+    this.productName,
+  });
+
+  final String deviceName;
+  final int vendorId;
+  final int productId;
+  final List<int> interfaceClasses;
+  final String? manufacturerName;
+  final String? productName;
+
+  String get vidPid =>
+      '${vendorId.toRadixString(16).padLeft(4, '0')}:${productId.toRadixString(16).padLeft(4, '0')}';
+
+  String get description {
+    final String name = [manufacturerName, productName]
+        .whereType<String>()
+        .where((String value) => value.trim().isNotEmpty)
+        .join(' ');
+    final String interfaces = interfaceClasses
+        .map((int value) => '0x${value.toRadixString(16).padLeft(2, '0')}')
+        .join(', ');
+    return '${name.isEmpty ? deviceName : name} (VID:PID $vidPid, interfaces: $interfaces)';
+  }
+
+  static Future<List<UsbHostDeviceInfo>> listAttachedDevices() async {
+    final List<dynamic> devices =
+        await _usbDiagnosticsChannel.invokeMethod<List<dynamic>>(
+          'listDevices',
+        ) ??
+        const <dynamic>[];
+    return devices
+        .map((dynamic value) {
+          final Map<String, dynamic> device = Map<String, dynamic>.from(
+            value as Map,
+          );
+          return UsbHostDeviceInfo(
+            deviceName: device['deviceName'] as String? ?? 'USB device',
+            vendorId: device['vendorId'] as int? ?? 0,
+            productId: device['productId'] as int? ?? 0,
+            manufacturerName: device['manufacturerName'] as String?,
+            productName: device['productName'] as String?,
+            interfaceClasses:
+                (device['interfaceClasses'] as List<dynamic>? ?? [])
+                    .whereType<int>()
+                    .toList(growable: false),
+          );
+        })
+        .toList(growable: false);
+  }
 }
 
 class EspLoaderResponse {
@@ -344,7 +408,10 @@ class EspFlasher {
   static String formatSize(int bytes) =>
       '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MiB';
 
-  Stream<FlashEvent> flash({bool eraseAllFlash = false}) {
+  Stream<FlashEvent> flash({
+    bool eraseAllFlash = false,
+    UsbDevice? selectedDevice,
+  }) {
     if (_running) {
       return Stream<FlashEvent>.error(
         StateError('A firmware flash is already running.'),
@@ -357,7 +424,9 @@ class EspFlasher {
     logs.clear();
     _events = StreamController<FlashEvent>();
     final Stream<FlashEvent> stream = _events!.stream;
-    scheduleMicrotask(() => _run(eraseAllFlash: eraseAllFlash));
+    scheduleMicrotask(
+      () => _run(eraseAllFlash: eraseAllFlash, selectedDevice: selectedDevice),
+    );
     return stream;
   }
 
@@ -372,7 +441,10 @@ class EspFlasher {
     }
   }
 
-  Future<void> _run({required bool eraseAllFlash}) async {
+  Future<void> _run({
+    required bool eraseAllFlash,
+    required UsbDevice? selectedDevice,
+  }) async {
     try {
       _stage(FlashStage.findingDevice, 'Loading firmware image...');
       final Uint8List image = await _loadFirmware();
@@ -383,18 +455,29 @@ class EspFlasher {
       );
 
       _stage(FlashStage.findingDevice, 'Looking for an ESP32 over USB...');
-      final List<UsbDevice> devices = await UsbSerial.listDevices();
-      final UsbDevice? device = _findEsp32Device(devices);
-      if (device == null) {
-        throw const FlashException(
+      final List<UsbHostDeviceInfo> attachedDevices =
+          await _listAttachedUsbDevices();
+      for (final UsbHostDeviceInfo device in attachedDevices) {
+        _log('Android USB host sees: ${device.description}.');
+      }
+      late final List<UsbDevice> devices;
+      try {
+        devices = await UsbSerial.listDevices();
+      } catch (error) {
+        throw FlashException(
           FlashStage.findingDevice,
-          'No USB device found. Check OTG cable/adapter and that the cable supports data (not charge-only).',
+          'Could not scan USB serial devices.',
+          details: error.toString(),
         );
       }
+      for (final UsbDevice device in devices) {
+        _log('USB serial driver found: ${_describeSerialDevice(device)}.');
+      }
+
+      final UsbDevice? device = _selectDevice(devices, selectedDevice);
+      if (device == null) _throwNoSupportedSerialDevice(attachedDevices);
       _device = device;
-      _log(
-        'USB device: ${deviceName ?? device.deviceName}; ${_formatVidPid(device)}',
-      );
+      _log('Using USB serial device: ${_describeSerialDevice(device)}.');
 
       _stage(FlashStage.requestingPermission, 'Requesting USB permission...');
       _port = await device.create();
@@ -422,6 +505,7 @@ class EspFlasher {
       _listenForDetach();
 
       await _resetAndSync();
+      await _verifyClassicEsp32();
 
       bool useFastBaud = false;
       if (_fastModeFailureCount < 2) {
@@ -493,6 +577,7 @@ class EspFlasher {
       _stage(FlashStage.done, 'Verified. Firmware flashed successfully.');
     } on FlashException catch (error) {
       _log('Failed at ${_stageName(error.stage)}: ${error.message}');
+      if (error.details != null) _log(error.details!);
       if (error.code != null) {
         _log(
           'ESP32 error code: 0x${error.code!.toRadixString(16).padLeft(2, '0')}',
@@ -546,24 +631,86 @@ class EspFlasher {
     }
   }
 
-  UsbDevice? _findEsp32Device(List<UsbDevice> devices) {
-    for (final UsbDevice device in devices) {
-      final int? vendorId = device.vid;
-      final int? productId = device.pid;
-      if (vendorId == 4292 && productId == 60000) return device;
-      if (vendorId == 6790 && (productId == 29987 || productId == 21795)) {
-        return device;
+  UsbDevice? _selectDevice(List<UsbDevice> devices, UsbDevice? selectedDevice) {
+    if (selectedDevice != null) {
+      for (final UsbDevice device in devices) {
+        if (device.deviceId == selectedDevice.deviceId) return device;
       }
-      if (vendorId == 1027 && productId == 24577) return device;
-      if (vendorId == 12346) return device;
+      throw const FlashException(
+        FlashStage.findingDevice,
+        'The selected USB device was disconnected. Reconnect it and try again.',
+        isDisconnected: true,
+      );
+    }
+    if (devices.length == 1) return devices.single;
+    if (devices.length > 1) {
+      throw const FlashException(
+        FlashStage.findingDevice,
+        'More than one USB serial device is connected. Select the ESP32 board and try again.',
+      );
     }
     return null;
+  }
+
+  Never _throwNoSupportedSerialDevice(List<UsbHostDeviceInfo> attachedDevices) {
+    if (attachedDevices.isEmpty) {
+      throw const FlashException(
+        FlashStage.findingDevice,
+        'Android did not detect a USB device. Check that the phone supports USB OTG and that the cable carries data.',
+      );
+    }
+    throw FlashException(
+      FlashStage.findingDevice,
+      'USB device detected, but no compatible USB serial driver was found.',
+      details: attachedDevices
+          .map((UsbHostDeviceInfo device) => device.description)
+          .join('\n'),
+    );
+  }
+
+  Future<List<UsbHostDeviceInfo>> _listAttachedUsbDevices() async {
+    try {
+      return await UsbHostDeviceInfo.listAttachedDevices();
+    } on PlatformException catch (error) {
+      _log(
+        'Could not inspect attached USB devices: ${error.message ?? error.code}.',
+      );
+      return const <UsbHostDeviceInfo>[];
+    } on MissingPluginException {
+      _log('USB diagnostics are unavailable on this platform.');
+      return const <UsbHostDeviceInfo>[];
+    }
+  }
+
+  String _describeSerialDevice(UsbDevice device) {
+    final String name = [device.manufacturerName, device.productName]
+        .whereType<String>()
+        .where((String value) => value.trim().isNotEmpty)
+        .join(' ');
+    return '${name.isEmpty ? device.deviceName : name} (${_formatVidPid(device)})';
   }
 
   String _formatVidPid(UsbDevice device) {
     final String vid = (device.vid ?? 0).toRadixString(16).padLeft(4, '0');
     final String pid = (device.pid ?? 0).toRadixString(16).padLeft(4, '0');
     return 'VID:PID $vid:$pid';
+  }
+
+  Future<void> _verifyClassicEsp32() async {
+    final EspLoaderResponse response = await _transact(
+      _readRegisterOpcode,
+      EspLoaderProtocol.uint32Words([_chipDetectMagicRegister]),
+      stage: FlashStage.syncing,
+    );
+    if (response.value != _classicEsp32MagicValue) {
+      throw FlashException(
+        FlashStage.syncing,
+        'This board did not identify itself as a classic ESP32. Flashing was stopped.',
+        details:
+            'ESP32 ROM chip signature: 0x${response.value.toRadixString(16).padLeft(8, '0')}',
+      );
+    }
+    _log('Detected classic ESP32 ROM.');
   }
 
   void _listenForUsbData() {

@@ -70,18 +70,20 @@ The flasher and the bundled image are made for one kind of board. Check this tab
 
 | Requirement | Detail |
 | --- | --- |
-| Chip | Classic ESP32 (for example an ESP-WROOM-32 development board). ESP32-S2, S3, C3, C6, and other chips are not supported. The app does not read the chip type, so it cannot warn you if you connect the wrong one. |
+| Chip | Classic ESP32 (for example an ESP-WROOM-32 development board). ESP32-S2, S3, C3, C6, and other chips are not supported. The app reads the ROM chip signature and stops before writing if it is not a classic ESP32. |
 | Flash size | 4 MiB. The image is built for DIO mode and a 40 MHz flash clock, and the flasher tells the ROM loader that the flash is 4 MiB. |
-| USB-to-serial chip | The board is found by its USB ID: CP210x (`10C4:EA60`), CH340 (`1A86:7523`), CH341 (`1A86:5523`), or FT232R (`0403:6001`). Boards that use another USB chip are reported as "No USB device found". The filter also accepts any Espressif USB ID (vendor `303A`), but boards with native USB are not supported by this image and reset sequence. |
-| Phone | Android with USB host (OTG) support, a USB OTG adapter, and a data-capable cable. If several matching boards are connected, the first one found is used. |
+| USB-to-serial chip | The app does not filter serial devices by VID/PID. It uses the USB serial drivers bundled with `usb_serial` for CP210x, CH34x, FTDI, PL2303, and CDC-ACM devices. CDC-ACM devices can be found by interface type even when their VID/PID is unfamiliar. A vendor-specific bridge still needs a compatible driver in the app; when none is available, the log shows the USB VID:PID and interface classes to help identify it. |
+| Phone | Android with USB host (OTG) support, a USB OTG adapter, and a data-capable cable. If multiple supported USB serial devices are connected, the app asks you to select the ESP32. |
 | Wiring assumed by the firmware | RA-02 on GPIO 5 (CS), 14 (RST), 26 (DIO0), and the default SPI pins 18, 19, 23. See the firmware README. A board wired differently needs a firmware build with other pins, and therefore another image. |
 
 The image is written at flash offset `0x0` and contains the bootloader, partition table, and application. Do not use it for another board or partition layout without rebuilding the image and checking the flasher settings.
 
+The Android `device_filter.xml` only controls which USB attachments may prompt Android to open HopTalk. It is not the serial-driver whitelist used by the flasher; opening the app and scanning still uses the USB serial drivers described above.
+
 ### Steps
 
 1. Connect the ESP32 to the Android phone with a USB OTG adapter and a data cable. The board does not need to be connected over BLE first.
-2. In the app's **LoRa** tab, open **ESP32 Firmware** to reach the **Flash Firmware** screen. It shows the USB device, the size of the firmware file, and how much will be written.
+2. In the app's **LoRa** tab, open **ESP32 Firmware** to reach the **Flash Firmware** screen. It shows the USB device, the size of the firmware file, and how much will be written. If more than one supported USB serial device is connected, select the ESP32 from the list.
 3. Optional: turn on **Erase all flash before writing** (see below).
 4. Tap **Start Flashing** and approve the Android USB permission when asked.
 5. Most boards enter download mode automatically. If syncing fails, hold **BOOT**, press **EN/RESET**, then release **BOOT** when syncing starts.
@@ -96,13 +98,14 @@ The screen stays awake while flashing. If you press back during flashing, the ap
 ### What the flasher does
 
 1. Loads the bundled image and removes the empty `0xFF` bytes at its end, then rounds the length up to a 4 KiB flash sector. The write size therefore depends on the image; the screen shows the file size and the size that will be written. Flash areas beyond that range are left untouched, unless erase-all is on.
-2. Finds a matching USB device, asks for permission, and opens it at 115200 baud, 8N1.
-3. Resets the board into the ROM bootloader with the DTR and RTS lines (the usual auto-reset wiring of ESP32 boards) and syncs with it. This is tried up to 3 times with different timing before the app asks for the manual BOOT and EN/RESET sequence.
-4. Tries to switch to 460800 baud. If that fails or a later command times out, it resets, goes back to 115200, and continues. After two failed fast attempts, the flasher stays at 115200 for the rest of that session.
-5. Attaches the SPI flash, sets the flash parameters, and optionally erases all flash.
-6. Writes the image in 1 KiB blocks. A block that times out is retried up to 3 times.
-7. Asks the ESP32 for the MD5 of the written flash range and compares it with the MD5 of the image. A mismatch is reported as a failure.
-8. Sends the finish command, which restarts the board.
+2. Lists USB serial devices supported by the installed drivers, without an app-level VID/PID whitelist. When none is supported, it logs raw USB VID:PID and interface details when Android can provide them.
+3. Asks for USB permission, opens the selected device at 115200 baud, 8N1, resets it into the ROM bootloader, and syncs. Reset is tried up to 3 times before the app asks for the manual BOOT and EN/RESET sequence.
+4. Reads the ROM chip signature and continues only for a classic ESP32.
+5. Tries to switch to 460800 baud. If that fails or a later command times out, it resets, goes back to 115200, and continues. After two failed fast attempts, the flasher stays at 115200 for the rest of that session.
+6. Attaches the SPI flash, sets the flash parameters, and optionally erases all flash.
+7. Writes the image in 1 KiB blocks. A block that times out is retried up to 3 times.
+8. Asks the ESP32 for the MD5 of the written flash range and compares it with the MD5 of the image. A mismatch is reported as a failure.
+9. Sends the finish command, which restarts the board.
 
 The flasher uses the ROM loader only (no stub loader), so speed is limited. The ROM protocol uses SLIP framing and the commands sync, SPI attach, SPI set parameters, flash begin, flash data, flash end, change baud rate, and SPI flash MD5. See `lib/features/mesh_network/service/esp_flasher.dart`.
 
@@ -112,7 +115,8 @@ The MD5 check shows that the bytes on the board match the image in the app. It d
 
 | What you see | What to try |
 | --- | --- |
-| "No USB device found" | Use a data cable (not charge-only) and a working OTG adapter. If the board uses a USB chip that is not in the table above, it will not be found. |
+| Android did not detect a USB device | Use a data cable (not charge-only), a working OTG adapter, and an Android phone with USB host support. Check **Details / Log** for the USB scan result. |
+| USB device detected, but no compatible USB serial driver was found | The log includes the detected VID:PID and USB interface classes. Check whether the bridge is CDC-ACM; an unknown vendor-specific bridge requires adding a compatible driver to the app. |
 | "USB permission denied or device could not be opened" | Unplug and replug the board and approve the Android permission. Try a powered OTG hub if the board draws too much power. |
 | "Could not connect to ESP32" | Hold BOOT, press EN/RESET, release BOOT when syncing starts. Some boards need this every time. |
 | Erase-all fails with ROM error `0x06` | The full-chip erase has failed on a tested CH340 board. Turn erase-all off to write the firmware image, or try again only after checking the board, USB adapter, and power. |
@@ -462,7 +466,7 @@ Known limitations:
 - Over LoRa, message IDs and sender and receiver ID prefixes are visible to anyone in radio range.
 - The block list is not saved across app restarts.
 - The size limit for LoRa is enforced when the frame is encoded, which happens on the gateway phone.
-- The firmware flasher supports one board type: a classic ESP32 with 4 MiB flash and a USB chip from a short list. It does not detect the chip type or the flash size, so connecting a different chip can leave it with a firmware that does not start. It cannot back up or restore the firmware that is already on the board, and it does not use secure boot or flash encryption.
+- The firmware flasher supports one target chip: a classic ESP32 with 4 MiB flash. It checks the chip signature before writing, but it does not detect flash size. USB compatibility depends on the serial drivers bundled with `usb_serial`: common chip families and CDC-ACM are supported, while an unknown vendor-specific bridge may need a new driver. It cannot back up or restore the firmware that is already on the board, and it does not use secure boot or flash encryption.
 - Stopping the flasher in the middle of a write leaves an incomplete firmware. Flash again to recover; the ROM bootloader stays available.
 - Please check applicable regulations for the radio frequency you use. This project does not provide legal guidance.
 
