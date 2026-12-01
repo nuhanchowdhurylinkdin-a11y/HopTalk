@@ -11,6 +11,8 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:hop_talk/core/utils/constants/colors.dart';
 import 'package:hop_talk/core/utils/helpers/app_helpers.dart';
 import 'package:hop_talk/core/utils/helpers/screen_utils.dart';
+import 'package:hop_talk/features/guided_tour/guided_tour_manager.dart';
+import 'package:hop_talk/features/guided_tour/guided_tour_manager.dart';
 import 'package:hop_talk/features/home/controller/home_controller.dart';
 import 'package:hop_talk/features/home/views/widgets/build_profile_image.dart';
 import 'package:hop_talk/features/home/views/widgets/mesh_status.dart';
@@ -261,6 +263,21 @@ class _MeScreenState extends State<MeScreen> {
                               )
                             : const Icon(Icons.save_outlined),
                         label: Text(_isSaving ? 'Saving…' : 'Save changes'),
+                      ),
+                      const SizedBox(height: 12),
+                      TextButton.icon(
+                        onPressed: () async {
+                          Get.back<void>();
+                          await Future<void>.delayed(
+                            const Duration(milliseconds: 420),
+                          );
+                          GuidedTourManager.instance.startAgain();
+                        },
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppColors.secondary,
+                        ),
+                        icon: const Icon(Icons.help_outline),
+                        label: const Text('Take the app tour again'),
                       ),
                     ],
                   ),
