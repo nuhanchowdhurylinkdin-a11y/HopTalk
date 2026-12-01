@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:hop_talk/core/services/storage_service.dart';
 import 'package:hop_talk/core/utils/constants/colors.dart';
+import 'package:hop_talk/features/guided_tour/views/guided_tour_overlay.dart';
 import 'package:hop_talk/features/setup/models/user_profile.dart';
 import 'package:hop_talk/routes/app_routes.dart';
 import 'package:hop_talk/core/utils/bindings/controller_binder.dart';
@@ -83,6 +84,10 @@ class MyApp extends StatelessWidget {
       initialRoute: initialRoute,
       getPages: AppRoutes.routes,
       initialBinding: ControllerBinder(),
+      builder: (context, child) => Stack(
+        fit: StackFit.expand,
+        children: [child ?? const SizedBox.shrink(), const GuidedTourOverlay()],
+      ),
     );
   }
 }
