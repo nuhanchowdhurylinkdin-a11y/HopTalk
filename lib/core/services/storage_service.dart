@@ -5,6 +5,7 @@ class StorageService {
 
   static const String _onboardingCompleteKey = 'onboardingComplete';
   static const String _setupCompleteKey = "setup";
+  static const String _guidedTourSeenKey = 'guidedTourSeen';
 
   static Future<void> init() async {
     _preferences = await SharedPreferences.getInstance();
@@ -22,5 +23,12 @@ class StorageService {
 
   static Future<void> setSetupComplete(bool value) async {
     await _preferences?.setBool(_setupCompleteKey, value);
+  }
+
+  static bool get hasSeenGuidedTour =>
+      _preferences?.getBool(_guidedTourSeenKey) ?? false;
+
+  static Future<void> setGuidedTourSeen(bool value) async {
+    await _preferences?.setBool(_guidedTourSeenKey, value);
   }
 }

@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import 'package:hop_talk/core/utils/constants/colors.dart';
 import 'package:hop_talk/core/utils/helpers/app_helpers.dart';
 import 'package:hop_talk/core/utils/helpers/screen_utils.dart';
+import 'package:hop_talk/features/guided_tour/guided_tour_anchors.dart';
 import 'package:hop_talk/features/chat/service/chat_storage_service.dart';
 import 'package:hop_talk/features/chat/views/screens/chat_screen.dart';
 import 'package:hop_talk/features/home/views/widgets/build_profile_image.dart';
@@ -34,7 +35,10 @@ class LoraTab extends StatelessWidget {
                   constraints: const BoxConstraints(maxWidth: 640),
                   child: Column(
                     children: [
-                      _buildEsp32Card(mesh, esp32Connected, screen),
+                      KeyedSubtree(
+                        key: GuidedTourAnchors.loraGatewayCard,
+                        child: _buildEsp32Card(mesh, esp32Connected, screen),
+                      ),
                       SizedBox(height: screen.sectionGap * 0.7),
                       _buildFirmwareCard(screen),
                       SizedBox(height: screen.sectionGap * 0.7),

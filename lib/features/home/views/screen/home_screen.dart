@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:hop_talk/core/utils/constants/colors.dart';
 import 'package:hop_talk/core/utils/helpers/screen_utils.dart';
+import 'package:hop_talk/features/guided_tour/guided_tour_anchors.dart';
+import 'package:hop_talk/features/guided_tour/guided_tour_manager.dart';
 import 'package:hop_talk/features/home/controller/home_controller.dart';
 import 'package:hop_talk/features/home/views/widgets/build_profile_image.dart';
 import 'package:hop_talk/features/home/views/widgets/lora_tab.dart';
@@ -19,6 +21,11 @@ class HomeScreen extends GetView<HomeController> {
 
   @override
   Widget build(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (ModalRoute.of(context)?.isCurrent ?? false) {
+        GuidedTourManager.instance.startIfNeeded();
+      }
+    });
     final screen = ScreenUtils.of(context);
 
     return DefaultTabController(
@@ -64,6 +71,7 @@ class HomeScreen extends GetView<HomeController> {
                     arguments: isActive,
                   ),
                   child: MeshStatus(
+                    key: GuidedTourAnchors.meshStatus,
                     dotColor: isActive
                         ? AppColors.secondary
                         : const Color(0xFF767964),
@@ -78,6 +86,7 @@ class HomeScreen extends GetView<HomeController> {
           ),
           actions: [
             IconButton(
+              key: GuidedTourAnchors.qrButton,
               icon: const Icon(Icons.qr_code_scanner),
               tooltip: 'Exchange QR contact',
               color: AppColors.secondary,
@@ -85,6 +94,7 @@ class HomeScreen extends GetView<HomeController> {
             ),
             Obx(() {
               return GestureDetector(
+                key: GuidedTourAnchors.profileButton,
                 onTap: () => Get.toNamed(AppRoutes.meScreen),
                 child: Padding(
                   padding: const EdgeInsets.only(right: 10),
@@ -101,15 +111,15 @@ class HomeScreen extends GetView<HomeController> {
               );
             }),
           ],
-          bottom: const TabBar(
+          bottom: TabBar(
             labelColor: AppColors.neutral,
             unselectedLabelColor: Color(0xFF767964),
             indicatorColor: AppColors.primary,
             indicatorSize: TabBarIndicatorSize.label,
             indicatorWeight: 3,
             tabs: [
-              Tab(text: "Chats"),
-              Tab(text: "LoRa"),
+              Tab(key: GuidedTourAnchors.chatsTab, text: "Chats"),
+              Tab(key: GuidedTourAnchors.loraTab, text: "LoRa"),
             ],
           ),
         ),
