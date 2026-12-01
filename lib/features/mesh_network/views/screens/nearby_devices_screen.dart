@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:hop_talk/core/utils/constants/colors.dart';
 import 'package:hop_talk/core/utils/helpers/screen_utils.dart';
+import 'package:hop_talk/features/guided_tour/guided_tour_anchors.dart';
 import 'package:hop_talk/features/home/views/widgets/build_profile_image.dart';
 import 'package:hop_talk/features/mesh_network/controller/mesh_network_controller.dart';
 
@@ -44,6 +45,7 @@ class NearbyDevicesScreen extends StatelessWidget {
                   ),
                   child: Text(
                     'Looking for HopTalk peers around you...',
+                    key: GuidedTourAnchors.nearbySearch,
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: const Color(0xFF767964),

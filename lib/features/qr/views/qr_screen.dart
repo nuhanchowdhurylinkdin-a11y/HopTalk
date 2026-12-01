@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 import 'package:hop_talk/core/utils/constants/colors.dart';
 import 'package:hop_talk/core/utils/helpers/app_helpers.dart';
 import 'package:hop_talk/core/utils/helpers/screen_utils.dart';
+import 'package:hop_talk/features/guided_tour/guided_tour_anchors.dart';
 import 'package:hop_talk/features/home/views/widgets/build_profile_image.dart';
 import 'package:hop_talk/features/mesh_network/controller/mesh_network_controller.dart';
 import 'package:hop_talk/features/mesh_network/models/qr_contact.dart';
@@ -246,6 +247,7 @@ class _QrScreenState extends State<QrScreen> {
               vertical: 8,
             ),
             child: SegmentedButton<int>(
+              key: GuidedTourAnchors.qrTabs,
               segments: const [
                 ButtonSegment(value: 0, label: Text("My QR")),
                 ButtonSegment(value: 1, label: Text("Scan")),
