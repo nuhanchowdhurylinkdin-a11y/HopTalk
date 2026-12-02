@@ -19,7 +19,7 @@ class GuidedTourOverlay extends StatelessWidget {
     ),
     GuidedTourStep.chats: _TourContent(
       title: 'Send a message',
-      message: 'To start a first chat, save the person as a QR contact. In the LoRa tab, tap the chat icon beside their name. Type your message and tap Send. Ongoing conversations appear in Chats.',
+      message: 'Tap an active person above to open their chat. Conversations stay in this list below, whether the person is online or offline. Unread counts appear beside the chat here.',
       icon: Icons.chat_bubble_outline,
     ),
     GuidedTourStep.qrEntry: _TourContent(

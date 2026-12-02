@@ -5,10 +5,12 @@ import 'package:hop_talk/core/utils/helpers/screen_utils.dart';
 import 'package:hop_talk/features/guided_tour/guided_tour_anchors.dart';
 import 'package:hop_talk/features/guided_tour/guided_tour_manager.dart';
 import 'package:hop_talk/features/home/controller/home_controller.dart';
+import 'package:hop_talk/features/home/views/widgets/active_user_strip.dart';
 import 'package:hop_talk/features/home/views/widgets/build_profile_image.dart';
 import 'package:hop_talk/features/home/views/widgets/lora_tab.dart';
 import 'package:hop_talk/features/home/views/widgets/mesh_status.dart';
 import 'package:hop_talk/features/mesh_network/controller/mesh_network_controller.dart';
+import 'package:hop_talk/features/mesh_network/models/route_entry.dart';
 import 'package:hop_talk/features/qr/views/qr_screen.dart';
 import 'package:hop_talk/routes/app_routes.dart';
 
@@ -143,74 +145,54 @@ class _ChatsTab extends StatelessWidget {
   Widget build(BuildContext context) {
     return GetBuilder<MeshNetworkController>(
       builder: (mesh) {
+        final List<RouteEntry> activeUsers = mesh.reachableRoutes;
+
         return Obx(() {
-          final conversations = controller.conversations;
-
-          if (conversations.isEmpty) {
-            return Center(
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: ScreenUtils.of(context).horizontalPadding,
-                ),
-                child: const Text(
-                  'No chats yet. Nearby people will appear here.',
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            );
-          }
-
+          final conversations = controller.conversations
+              .where((conversation) {
+                final int lastMessageAt =
+                    conversation['lastTimestamp'] as int? ?? 0;
+                return lastMessageAt > 0;
+              })
+              .toList(growable: false);
           final screen = ScreenUtils.of(context);
 
           return Column(
             mainAxisSize: MainAxisSize.max,
             children: [
-              Obx(() {
-                final meshController = controller.meshController;
-                if (meshController == null) {
-                  return const SizedBox.shrink();
-                }
-
-                final isActive =
-                    meshController.isAdvertising.value ||
-                    meshController.isDiscovering.value;
-                final discovered = controller.getDiscoveredDevicesCount();
-
-                return Container(
-                  constraints: const BoxConstraints(minHeight: 32),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  width: double.maxFinite,
-                  decoration: BoxDecoration(
-                    color: AppColors.primarySurface,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    isActive
-                        ? "Mesh. $discovered Nearby Gateway"
-                        : "No Device Found",
-                    style: TextStyle(
-                      fontSize: screen.isSmallPhone ? 12 : 14,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ).paddingSymmetric(horizontal: screen.horizontalPadding);
-              }),
+              if (activeUsers.isNotEmpty)
+                ActiveUserStrip(mesh: mesh, users: activeUsers),
               Expanded(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 640),
-                    child: ListView.separated(
-                      itemCount: conversations.length,
-                      separatorBuilder: (context, index) =>
-                          const Divider(height: 1),
-                      itemBuilder: (context, index) => ConversationTile(
-                        conversation: conversations[index],
-                        mesh: mesh,
+                child: conversations.isEmpty
+                    ? Center(
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: screen.horizontalPadding,
+                          ),
+                          child: Text(
+                            'No conversations yet. Connect with someone nearby or open a saved contact from the LoRa tab.',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Color(0xFF767964),
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      )
+                    : Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 640),
+                          child: ListView.separated(
+                            itemCount: conversations.length,
+                            separatorBuilder: (context, index) =>
+                                const Divider(height: 1),
+                            itemBuilder: (context, index) => ConversationTile(
+                              conversation: conversations[index],
+                              mesh: mesh,
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                ),
               ),
             ],
           );
