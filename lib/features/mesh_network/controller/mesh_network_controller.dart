@@ -6,6 +6,7 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:hop_talk/core/utils/constants/colors.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:get/get.dart';
 import 'package:hop_talk/features/chat/models/chat_message.dart';
@@ -13,6 +14,7 @@ import 'package:hop_talk/features/chat/service/chat_storage_service.dart';
 import 'package:hop_talk/features/home/controller/home_controller.dart';
 import 'package:hop_talk/features/setup/models/user_profile.dart';
 import 'package:hop_talk/features/mesh_network/service/crypto_service.dart';
+import 'package:hop_talk/features/mesh_network/service/android_connectivity_service.dart';
 import 'package:location/location.dart' as loc;
 import 'package:nearby_connections/nearby_connections.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -148,6 +150,9 @@ class MeshNetworkController extends GetxController {
 
   int? _sdkInt;
   Timer? _routeRefreshTimer;
+  Timer? _radioMonitorTimer;
+  final Set<String> _radioWarningsShown = {};
+  bool _radioMonitorBusy = false;
 
   String _ownImage = '';
   int _profileVersion = 0;
@@ -179,6 +184,7 @@ class MeshNetworkController extends GetxController {
 
       await startMeshNode(_userName);
       _startRouteRefresh();
+      _startRadioMonitor();
     } else {
       Get.snackbar(
         "Permission Required",
@@ -245,6 +251,8 @@ class MeshNetworkController extends GetxController {
     Nearby().stopDiscovery();
     Nearby().stopAllEndpoints();
     _resetState(notify: false);
+    _radioMonitorTimer?.cancel();
+    _radioMonitorTimer = null;
     _messageStreamController.close();
     _seenStreamController.close();
     _esp32ConnectionSub?.cancel();

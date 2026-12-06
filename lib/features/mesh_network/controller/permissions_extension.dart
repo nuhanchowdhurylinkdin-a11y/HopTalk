@@ -57,10 +57,20 @@ extension MeshPermissions on MeshNetworkController {
       return false;
     }
 
-    loc.Location locationService = loc.Location();
-
+    final loc.Location locationService = loc.Location();
     bool isGpsEnabled = await locationService.serviceEnabled();
     if (!isGpsEnabled) {
+      final bool shouldEnable = await _showRadioPrompt(
+        title: 'Location is off',
+        message: 'Turn on Location so HopTalk can find nearby phones.',
+        actionLabel: 'Turn on Location',
+        icon: Icons.location_on_outlined,
+      );
+      if (!shouldEnable) {
+        isPermissionsGranted.value = false;
+        return false;
+      }
+
       isGpsEnabled = await locationService.requestService();
       if (!isGpsEnabled) {
         isPermissionsGranted.value = false;
@@ -68,8 +78,207 @@ extension MeshPermissions on MeshNetworkController {
       }
     }
 
+    BluetoothAdapterState bluetoothState;
+    try {
+      bluetoothState = await FlutterBluePlus.adapterState.first;
+    } catch (e) {
+      _log('Could not read Bluetooth state: $e');
+      isPermissionsGranted.value = false;
+      return false;
+    }
+    if (bluetoothState != BluetoothAdapterState.on) {
+      final bool shouldEnable = await _showRadioPrompt(
+        title: 'Bluetooth is off',
+        message: 'Turn on Bluetooth so HopTalk can find nearby phones.',
+        actionLabel: 'Turn on Bluetooth',
+        icon: Icons.bluetooth,
+      );
+      if (!shouldEnable) {
+        isPermissionsGranted.value = false;
+        return false;
+      }
+
+      try {
+        await FlutterBluePlus.turnOn();
+      } catch (e) {
+        _log('Bluetooth was not enabled: $e');
+        isPermissionsGranted.value = false;
+        return false;
+      }
+    }
+
+    if (!await AndroidConnectivityService.isWifiEnabled()) {
+      final bool shouldOpenSettings = await _showRadioPrompt(
+        title: 'Wi-Fi is off',
+        message: 'Wi-Fi can help HopTalk make a faster nearby connection. You can continue with Bluetooth if you prefer.',
+        actionLabel: 'Turn on Wi-Fi',
+        cancelLabel: 'Continue without Wi-Fi',
+        icon: Icons.wifi,
+      );
+      if (shouldOpenSettings) {
+        final bool wifiEnabled =
+            await AndroidConnectivityService.requestWifiEnabled();
+        if (!wifiEnabled) {
+          _log('Wi-Fi remains off; continuing with other nearby radios');
+        }
+      }
+    }
+
     isPermissionsGranted.value = true;
     return true;
+  }
+
+  Future<bool> _showRadioPrompt({
+    required String title,
+    required String message,
+    required String actionLabel,
+    required IconData icon,
+    String cancelLabel = 'Not now',
+  }) async {
+    final bool? accepted = await Get.dialog<bool>(
+      AlertDialog(
+        icon: Icon(icon, color: Colors.black87),
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Get.back(result: false),
+            style: TextButton.styleFrom(foregroundColor: AppColors.neutral),
+            child: Text(cancelLabel),
+          ),
+          FilledButton(
+            onPressed: () => Get.back(result: true),
+            style: FilledButton.styleFrom(foregroundColor: AppColors.neutral),
+            child: Text(actionLabel),
+          ),
+        ],
+      ),
+      barrierDismissible: false,
+    );
+    return accepted ?? false;
+  }
+
+  void _startRadioMonitor() {
+    _radioMonitorTimer?.cancel();
+    _radioMonitorTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _checkActiveRadios(),
+    );
+    unawaited(_checkActiveRadios());
+  }
+
+  Future<void> _checkActiveRadios() async {
+    if (isClosed || !isPermissionsGranted.value || _radioMonitorBusy) return;
+    _radioMonitorBusy = true;
+
+    try {
+      final bool locationOn = await loc.Location().serviceEnabled();
+      final BluetoothAdapterState bluetoothState =
+          await FlutterBluePlus.adapterState.first;
+      final bool wifiOn = await AndroidConnectivityService.isWifiEnabled();
+
+      if (locationOn) _radioWarningsShown.remove('location');
+      if (bluetoothState == BluetoothAdapterState.on) {
+        _radioWarningsShown.remove('bluetooth');
+      }
+      if (wifiOn) _radioWarningsShown.remove('wifi');
+
+      final String? issue = !locationOn
+          ? 'location'
+          : bluetoothState != BluetoothAdapterState.on
+          ? 'bluetooth'
+          : !wifiOn
+          ? 'wifi'
+          : null;
+      if (issue == null || _radioWarningsShown.contains(issue)) return;
+
+      _radioWarningsShown.add(issue);
+      final bool? turnOn = await Get.dialog<bool>(
+        AlertDialog(
+          icon: Icon(_radioIcon(issue), color: Colors.black87),
+          title: Text(_radioTitle(issue)),
+          content: Text(_radioMessage(issue)),
+          actions: [
+            TextButton(
+              onPressed: () => Get.back(result: false),
+              style: TextButton.styleFrom(foregroundColor: AppColors.neutral),
+              child: const Text('Not now'),
+            ),
+            FilledButton(
+              onPressed: () => Get.back(result: true),
+              style: FilledButton.styleFrom(foregroundColor: AppColors.neutral),
+              child: Text(_radioAction(issue)),
+            ),
+          ],
+        ),
+        barrierDismissible: false,
+      );
+
+      if (turnOn == true) await _turnOnRadio(issue);
+    } catch (e) {
+      _log('Could not check nearby radio status: $e');
+    } finally {
+      _radioMonitorBusy = false;
+    }
+  }
+
+  IconData _radioIcon(String radio) {
+    switch (radio) {
+      case 'location':
+        return Icons.location_on_outlined;
+      case 'bluetooth':
+        return Icons.bluetooth;
+      default:
+        return Icons.wifi;
+    }
+  }
+
+  String _radioTitle(String radio) {
+    switch (radio) {
+      case 'location':
+        return 'Location was turned off';
+      case 'bluetooth':
+        return 'Bluetooth was turned off';
+      default:
+        return 'Wi-Fi was turned off';
+    }
+  }
+
+  String _radioMessage(String radio) {
+    switch (radio) {
+      case 'location':
+        return 'HopTalk needs Location enabled to find nearby phones.';
+      case 'bluetooth':
+        return 'HopTalk can no longer find nearby phones. Turn Bluetooth back on to reconnect.';
+      default:
+        return 'Wi-Fi can help nearby connections. HopTalk will keep trying with Bluetooth while Wi-Fi is off.';
+    }
+  }
+
+  String _radioAction(String radio) {
+    switch (radio) {
+      case 'location':
+        return 'Turn on Location';
+      case 'bluetooth':
+        return 'Turn on Bluetooth';
+      default:
+        return 'Open Wi-Fi settings';
+    }
+  }
+
+  Future<void> _turnOnRadio(String radio) async {
+    try {
+      switch (radio) {
+        case 'location':
+          await loc.Location().requestService();
+        case 'bluetooth':
+          await FlutterBluePlus.turnOn();
+        case 'wifi':
+          await AndroidConnectivityService.requestWifiEnabled();
+      }
+    } catch (e) {
+      _log('Could not turn on $radio: $e');
+    }
   }
 
   Future<bool> checkPermissions() async {

@@ -127,7 +127,8 @@ class PermissionScreen extends GetView<MeshNetworkController> {
               SizedBox(height: 24),
 
               Obx(() {
-                bool allCriticalGranted = controller.bluetoothScanGranted.value &&
+                bool allCriticalGranted =
+                    controller.bluetoothScanGranted.value &&
                     controller.bluetoothAdvertiseGranted.value &&
                     controller.bluetoothConnectGranted.value &&
                     controller.locationGranted.value;
@@ -142,7 +143,7 @@ class PermissionScreen extends GetView<MeshNetworkController> {
                         : null,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.primary,
-                      foregroundColor: AppColors.secondary,
+                      foregroundColor: AppColors.neutral,
                       disabledBackgroundColor: Colors.grey[300],
                       padding: EdgeInsets.symmetric(vertical: 16),
                       shape: RoundedRectangleBorder(
@@ -164,10 +165,7 @@ class PermissionScreen extends GetView<MeshNetworkController> {
 
               Text(
                 "Grant all required permissions to proceed",
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Color(0xFF767964),
-                ),
+                style: TextStyle(fontSize: 12, color: Color(0xFF767964)),
                 textAlign: TextAlign.center,
               ),
             ],

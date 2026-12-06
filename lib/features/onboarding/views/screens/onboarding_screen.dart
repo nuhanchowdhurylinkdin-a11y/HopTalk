@@ -182,7 +182,7 @@ class OnboardingScreen extends GetView<OnboardingController> {
         ),
         TextButton(
           onPressed: controller.skipAction,
-          child: const Text('SKIP', style: TextStyle(color: Color(0xFF767964))),
+          child: const Text('SKIP', style: TextStyle(color: AppColors.neutral)),
         ),
       ],
     );

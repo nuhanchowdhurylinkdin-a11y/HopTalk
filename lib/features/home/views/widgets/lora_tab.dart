@@ -139,7 +139,7 @@ class LoraTab extends StatelessWidget {
                 icon: const Icon(Icons.bluetooth_disabled),
                 label: const Text('Disconnect'),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.secondary,
+                  foregroundColor: AppColors.neutral,
                   side: const BorderSide(color: AppColors.secondary),
                 ),
               )
@@ -215,7 +215,7 @@ class LoraTab extends StatelessWidget {
         actions: [
           TextButton(
             onPressed: Get.back,
-            style: TextButton.styleFrom(foregroundColor: AppColors.secondary),
+            style: TextButton.styleFrom(foregroundColor: AppColors.neutral),
             child: const Text('Cancel'),
           ),
         ],
@@ -501,14 +501,12 @@ class LoraTab extends StatelessWidget {
         actions: [
           TextButton(
             onPressed: () => Get.back(result: false),
-            style: TextButton.styleFrom(foregroundColor: AppColors.secondary),
+            style: TextButton.styleFrom(foregroundColor: AppColors.neutral),
             child: const Text("Cancel"),
           ),
           TextButton(
             onPressed: () => Get.back(result: true),
-            style: TextButton.styleFrom(
-              foregroundColor: const Color(0xFFB42318),
-            ),
+            style: TextButton.styleFrom(foregroundColor: AppColors.neutral),
             child: const Text("Delete"),
           ),
         ],

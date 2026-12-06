@@ -148,7 +148,7 @@ class _QrScreenState extends State<QrScreen> {
                       child: OutlinedButton(
                         onPressed: () => Get.back(result: false),
                         style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.secondary,
+                          foregroundColor: AppColors.neutral,
                           side: const BorderSide(color: AppColors.secondary),
                         ),
                         child: const Text('Cancel'),
@@ -194,12 +194,12 @@ class _QrScreenState extends State<QrScreen> {
           actions: [
             TextButton(
               onPressed: () => Get.back(result: false),
-              style: TextButton.styleFrom(foregroundColor: AppColors.secondary),
+              style: TextButton.styleFrom(foregroundColor: AppColors.neutral),
               child: const Text("Cancel"),
             ),
             TextButton(
               onPressed: () => Get.back(result: true),
-              style: TextButton.styleFrom(foregroundColor: AppColors.secondary),
+              style: TextButton.styleFrom(foregroundColor: AppColors.neutral),
               child: const Text("Replace Key"),
             ),
           ],
@@ -257,7 +257,7 @@ class _QrScreenState extends State<QrScreen> {
                 foregroundColor: WidgetStateProperty.resolveWith(
                   (states) => states.contains(WidgetState.selected)
                       ? AppColors.neutral
-                      : AppColors.secondary,
+                      : AppColors.neutral,
                 ),
                 backgroundColor: WidgetStateProperty.resolveWith(
                   (states) => states.contains(WidgetState.selected)

@@ -238,7 +238,7 @@ class _TourCard extends StatelessWidget {
                 TextButton(
                   onPressed: onSkip,
                   style: TextButton.styleFrom(
-                    foregroundColor: const Color(0xFF454836),
+                    foregroundColor: AppColors.neutral,
                   ),
                   child: const Text('Skip tour'),
                 ),
