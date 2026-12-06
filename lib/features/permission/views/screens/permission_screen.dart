@@ -158,7 +158,7 @@ class PermissionScreen extends StatelessWidget {
                                 : null,
                             style: ElevatedButton.styleFrom(
                               backgroundColor: AppColors.primary,
-                              foregroundColor: AppColors.secondary,
+                              foregroundColor: AppColors.neutral,
                               disabledBackgroundColor: Colors.grey[300],
                               padding: EdgeInsets.symmetric(
                                 vertical: screen.isSmallPhone ? 14 : 16,
