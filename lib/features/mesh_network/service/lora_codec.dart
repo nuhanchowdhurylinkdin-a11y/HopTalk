@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
@@ -14,6 +13,10 @@ class LoRaCodec {
   static const int aesGcmOverheadBytes = 28; // 12-byte nonce + 16-byte MAC
   static const int maxLoraPlaintextBytes =
       maxLoraPayloadBytes - loraHeaderBytes - aesGcmOverheadBytes; // 147 bytes
+  static const int maxLoraFragmentDataBytes = 64;
+  static const int maxLoraFragmentCount = 64;
+  static const int maxLoraMessageBytes =
+      maxLoraFragmentDataBytes * maxLoraFragmentCount;
 
   /// Encode a mesh packet to binary LoRa format
   /// Input is a mesh JSON packet. Only the fields needed by LoRa are encoded;

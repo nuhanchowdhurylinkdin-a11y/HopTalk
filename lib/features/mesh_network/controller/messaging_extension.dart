@@ -90,7 +90,132 @@ extension MeshMessaging on MeshNetworkController {
       return;
     }
 
+    if (await _receiveLoraFragment(packet, plainText)) return;
+
     await _storeIncomingMessage(packet, plainText);
+  }
+
+  Future<bool> _receiveLoraFragment(
+    Map<String, dynamic> packet,
+    String plainText,
+  ) async {
+    Map<String, dynamic> fragment;
+    try {
+      final dynamic decoded = jsonDecode(plainText);
+      if (decoded is! Map<String, dynamic> || decoded['__htf'] != 1) {
+        return false;
+      }
+      fragment = decoded;
+    } catch (_) {
+      return false;
+    }
+
+    final String? logicalId = fragment['m'] as String?;
+    final int? index = fragment['i'] as int?;
+    final int? count = fragment['n'] as int?;
+    final String? encodedData = fragment['d'] as String?;
+    if (logicalId == null ||
+        !RegExp(r'^[0-9a-f]{16}$').hasMatch(logicalId) ||
+        index == null ||
+        count == null ||
+        count < 1 ||
+        count > LoRaCodec.maxLoraFragmentCount ||
+        index < 0 ||
+        index >= count ||
+        encodedData == null) {
+      return true;
+    }
+
+    final String senderId = packet['senderId'] as String;
+    final String targetId = packet['targetId'] as String;
+    final String key = '$senderId:$logicalId';
+    if (_completedLoraMessageIds.contains(key) ||
+        await _chatStorage.hasMessage(senderId, logicalId)) {
+      _completedLoraMessageIds.add(key);
+      return true;
+    }
+
+    Uint8List part;
+    try {
+      part = Uint8List.fromList(base64Decode(encodedData));
+    } catch (_) {
+      return true;
+    }
+    if (part.isEmpty || part.length > LoRaCodec.maxLoraFragmentDataBytes) {
+      return true;
+    }
+
+    final DateTime now = DateTime.now();
+    if (!_loraMessageAssemblies.containsKey(key) &&
+        _loraMessageAssemblies.length >= 20) {
+      final String oldestKey = _loraMessageAssemblies.entries
+          .reduce(
+            (a, b) => a.value.updatedAt.isBefore(b.value.updatedAt) ? a : b,
+          )
+          .key;
+      _loraMessageAssemblies.remove(oldestKey)?.expiryTimer?.cancel();
+    }
+
+    final LoraMessageAssembly assembly = _loraMessageAssemblies.putIfAbsent(
+      key,
+      () => LoraMessageAssembly(
+        senderId: senderId,
+        targetId: targetId,
+        messageId: logicalId,
+        partCount: count,
+        hopCount: packet['hopCount'] is int ? packet['hopCount'] as int : 0,
+      ),
+    );
+    if (assembly.partCount != count || assembly.targetId != targetId) {
+      _loraMessageAssemblies.remove(key)?.expiryTimer?.cancel();
+      return true;
+    }
+
+    final Uint8List? previousPart = assembly.parts[index];
+    if (previousPart != null && !listEquals(previousPart, part)) {
+      _loraMessageAssemblies.remove(key)?.expiryTimer?.cancel();
+      _log('Discarded conflicting LoRa fragment $logicalId/$index');
+      return true;
+    }
+    assembly.parts.putIfAbsent(index, () => part);
+    assembly.updatedAt = now;
+    assembly.expiryTimer?.cancel();
+    assembly.expiryTimer = Timer(const Duration(minutes: 10), () {
+      if (identical(_loraMessageAssemblies[key], assembly)) {
+        _loraMessageAssemblies.remove(key);
+        _log('Discarded incomplete LoRa message $logicalId after 10 minutes');
+      }
+    });
+    if (assembly.parts.length != assembly.partCount) return true;
+
+    final BytesBuilder joined = BytesBuilder(copy: false);
+    for (int i = 0; i < assembly.partCount; i++) {
+      final Uint8List? bytes = assembly.parts[i];
+      if (bytes == null) return true;
+      joined.add(bytes);
+    }
+
+    String messageBody;
+    try {
+      messageBody = utf8.decode(joined.takeBytes());
+    } catch (_) {
+      _loraMessageAssemblies.remove(key)?.expiryTimer?.cancel();
+      _log('Discarded incomplete UTF-8 LoRa message $logicalId');
+      return true;
+    }
+
+    _loraMessageAssemblies.remove(key)?.expiryTimer?.cancel();
+    _completedLoraMessageIds.add(key);
+    if (_completedLoraMessageIds.length > _maxCacheSize) {
+      _completedLoraMessageIds.remove(_completedLoraMessageIds.first);
+    }
+
+    await _storeIncomingMessage({
+      ...packet,
+      'messageId': logicalId,
+      'hopCount': assembly.hopCount,
+    }, messageBody);
+    return true;
   }
 
   Future<void> _deliverSeen(Map<String, dynamic> packet) async {
@@ -127,7 +252,7 @@ extension MeshMessaging on MeshNetworkController {
     }
   }
 
-    Future<bool> sendSeenReceipt(String peerId, List<String> messageIds) async {
+  Future<bool> sendSeenReceipt(String peerId, List<String> messageIds) async {
     if (messageIds.isEmpty) return false;
 
     final String? peerKey = knownProfiles[peerId]?['publicKey'] as String?;
@@ -168,7 +293,7 @@ extension MeshMessaging on MeshNetworkController {
     };
 
     if (useLora) {
-      packet["gw"] = gateway!.destinationId;
+      packet["gw"] = gateway.destinationId;
       if (gateway.nextHopId == 'SELF') {
         return await sendToEsp32LoraGateway(packet);
       }
@@ -479,8 +604,10 @@ extension MeshMessaging on MeshNetworkController {
   Future<bool> broadcastMessage(
     String targetUserId,
     String messageBody,
-    bool isLora,
-  ) async {
+    bool isLora, {
+    String? existingMessageId,
+    int? existingTimestamp,
+  }) async {
     final String? peerPublicKey =
         knownProfiles[targetUserId]?['publicKey'] as String?;
     if (peerPublicKey == null || peerPublicKey.isEmpty) {
@@ -503,65 +630,158 @@ extension MeshMessaging on MeshNetworkController {
       return false;
     }
 
-    String encryptedBody;
-    try {
-      encryptedBody = await _crypto.encrypt(messageBody, peerPublicKey);
-    } catch (e) {
-      _log("SEND FAIL: encryption error $e");
-      return false;
-    }
+    final String messageId = existingMessageId ?? _generateMessageId();
 
-    final String messageId = _generateMessageId();
+    if (!useLora) {
+      String encryptedBody;
+      try {
+        encryptedBody = await _crypto.encrypt(messageBody, peerPublicKey);
+      } catch (e) {
+        _log("SEND FAIL: encryption error $e");
+        return false;
+      }
 
-    Map<String, dynamic> packet = {
-      "isLora": useLora,
-      "messageId": messageId,
-      "senderId": _currentUserId,
-      "targetId": targetUserId,
-      "body": encryptedBody,
-      "hopCount": 0,
-      "ttl": _defaultTtl,
-    };
+      final Map<String, dynamic> packet = {
+        "isLora": false,
+        "messageId": messageId,
+        "senderId": _currentUserId,
+        "targetId": targetUserId,
+        "body": encryptedBody,
+        "hopCount": 0,
+        "ttl": _defaultTtl,
+      };
+      _rememberMessageId(messageId);
+      if (_forwardPacket(packet) == 0) {
+        _log("SEND FAIL: nothing was sent");
+        return false;
+      }
 
-    if (useLora) {
-      packet["gw"] = gateway!.destinationId;
-    }
-
-    _rememberMessageId(messageId);
-
-    int sentCount;
-    if (useLora && gateway!.nextHopId == 'SELF') {
-      // I am the gateway - encode and send via LoRa
-      final bool sent = await sendToEsp32LoraGateway(packet);
-      sentCount = sent ? 1 : 0;
-    } else {
-      // Send via mesh
-      sentCount = _forwardPacket(packet);
-    }
-
-    if (sentCount == 0) {
-      _log("SEND FAIL: nothing was sent");
-      return false;
-    }
-
-    if (useLora) {
-      _log(
-        "Message queued for LoRa via gateway ${_shortId(gateway!.destinationId)}",
+      await _saveAndEmit(
+        targetUserId,
+        ChatMessage(
+          messageId: messageId,
+          senderId: _currentUserId,
+          targetId: targetUserId,
+          body: messageBody,
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+        ),
+        isIncoming: false,
       );
+      return true;
     }
 
-    await _saveAndEmit(
-      targetUserId,
-      ChatMessage(
-        messageId: messageId,
-        senderId: _currentUserId,
-        targetId: targetUserId,
-        body: messageBody,
-        timestamp: DateTime.now().millisecondsSinceEpoch,
-      ),
-      isIncoming: false,
+    final List<Uint8List> parts = _splitLoraMessage(messageBody);
+    if (parts.isEmpty || parts.length > LoRaCodec.maxLoraFragmentCount) {
+      _log('SEND FAIL: LoRa messages are limited to 4096 UTF-8 bytes');
+      return false;
+    }
+
+    ChatMessage outgoing = ChatMessage(
+      messageId: messageId,
+      senderId: _currentUserId,
+      targetId: targetUserId,
+      body: messageBody,
+      timestamp: existingTimestamp ?? DateTime.now().millisecondsSinceEpoch,
+      loraPartsTotal: parts.length,
+    );
+    if (existingMessageId == null) {
+      await _saveAndEmit(targetUserId, outgoing, isIncoming: false);
+    } else {
+      await _chatStorage.updateMessage(peerId: targetUserId, message: outgoing);
+      _emitMessage(outgoing);
+    }
+
+    int sentParts = 0;
+    bool failed = false;
+    for (int i = 0; i < parts.length; i++) {
+      final String encryptedBody;
+      try {
+        final String fragmentBody = jsonEncode({
+          '__htf': 1,
+          'm': messageId,
+          'i': i,
+          'n': parts.length,
+          'd': base64Encode(parts[i]),
+        });
+        if (utf8.encode(fragmentBody).length >
+            LoRaCodec.maxLoraPlaintextBytes) {
+          throw StateError('LoRa fragment metadata exceeds packet capacity');
+        }
+        encryptedBody = await _crypto.encrypt(fragmentBody, peerPublicKey);
+      } catch (e) {
+        _log('LoRa fragment ${i + 1} encryption failed: $e');
+        failed = true;
+        break;
+      }
+
+      final String packetId = _generateMessageId();
+      final Map<String, dynamic> packet = {
+        'isLora': true,
+        'messageId': packetId,
+        'senderId': _currentUserId,
+        'targetId': targetUserId,
+        'body': encryptedBody,
+        'hopCount': 0,
+        'ttl': _defaultTtl,
+        'gw': gateway!.destinationId,
+      };
+      _rememberMessageId(packetId);
+
+      final int accepted;
+      if (gateway.nextHopId == 'SELF') {
+        accepted = await sendToEsp32LoraGateway(packet) ? 1 : 0;
+      } else {
+        accepted = _forwardPacket(packet);
+      }
+      if (accepted == 0) {
+        _log('LoRa fragment ${i + 1}/${parts.length} was not queued');
+        failed = true;
+        break;
+      }
+
+      sentParts++;
+      outgoing = outgoing.copyWith(
+        loraPartsSent: sentParts,
+        loraSendFailed: false,
+      );
+      await _chatStorage.updateMessage(peerId: targetUserId, message: outgoing);
+      _emitMessage(outgoing);
+    }
+
+    if (failed) {
+      outgoing = outgoing.copyWith(loraSendFailed: true);
+      await _chatStorage.updateMessage(peerId: targetUserId, message: outgoing);
+      _emitMessage(outgoing);
+      return false;
+    }
+
+    _log(
+      'Queued ${parts.length} LoRa fragments via gateway ${_shortId(gateway!.destinationId)}',
     );
     return true;
+  }
+
+  List<Uint8List> _splitLoraMessage(String text) {
+    final Uint8List bytes = Uint8List.fromList(utf8.encode(text));
+    if (bytes.isEmpty || bytes.length > LoRaCodec.maxLoraMessageBytes) {
+      return const [];
+    }
+    const int chunkSize = LoRaCodec.maxLoraFragmentDataBytes;
+    return List<Uint8List>.generate(
+      (bytes.length + chunkSize - 1) ~/ chunkSize,
+      (index) {
+        final int start = index * chunkSize;
+        final int end = (start + chunkSize).clamp(0, bytes.length);
+        return Uint8List.sublistView(bytes, start, end);
+      },
+      growable: false,
+    );
+  }
+
+  void _emitMessage(ChatMessage message) {
+    if (!_messageStreamController.isClosed) {
+      _messageStreamController.add(message);
+    }
   }
 
   String _generateMessageId() {

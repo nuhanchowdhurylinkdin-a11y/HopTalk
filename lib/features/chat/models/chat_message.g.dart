@@ -24,13 +24,16 @@ class ChatMessageAdapter extends TypeAdapter<ChatMessage> {
       timestamp: fields[4] as int,
       hopCount: fields[5] == null ? 0 : fields[5] as int,
       seen: fields[6] == null ? false : fields[6] as bool,
+      loraPartsTotal: fields[7] == null ? 0 : fields[7] as int,
+      loraPartsSent: fields[8] == null ? 0 : fields[8] as int,
+      loraSendFailed: fields[9] == null ? false : fields[9] as bool,
     );
   }
 
   @override
   void write(BinaryWriter writer, ChatMessage obj) {
     writer
-      ..writeByte(7)
+      ..writeByte(10)
       ..writeByte(0)
       ..write(obj.messageId)
       ..writeByte(1)
@@ -44,7 +47,13 @@ class ChatMessageAdapter extends TypeAdapter<ChatMessage> {
       ..writeByte(5)
       ..write(obj.hopCount)
       ..writeByte(6)
-      ..write(obj.seen);
+      ..write(obj.seen)
+      ..writeByte(7)
+      ..write(obj.loraPartsTotal)
+      ..writeByte(8)
+      ..write(obj.loraPartsSent)
+      ..writeByte(9)
+      ..write(obj.loraSendFailed);
   }
 
   @override
