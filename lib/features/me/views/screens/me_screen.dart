@@ -12,7 +12,6 @@ import 'package:hop_talk/core/utils/constants/colors.dart';
 import 'package:hop_talk/core/utils/helpers/app_helpers.dart';
 import 'package:hop_talk/core/utils/helpers/screen_utils.dart';
 import 'package:hop_talk/features/guided_tour/guided_tour_manager.dart';
-import 'package:hop_talk/features/guided_tour/guided_tour_manager.dart';
 import 'package:hop_talk/features/home/controller/home_controller.dart';
 import 'package:hop_talk/features/home/views/widgets/build_profile_image.dart';
 import 'package:hop_talk/features/home/views/widgets/mesh_status.dart';
@@ -174,7 +173,7 @@ class _MeScreenState extends State<MeScreen> {
                         icon: const Icon(Icons.photo_library_outlined),
                         label: const Text('Choose a profile photo'),
                         style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.secondary,
+                          foregroundColor: AppColors.neutral,
                           side: const BorderSide(color: AppColors.secondary),
                           minimumSize: const Size.fromHeight(46),
                         ),
@@ -274,7 +273,7 @@ class _MeScreenState extends State<MeScreen> {
                           GuidedTourManager.instance.startAgain();
                         },
                         style: TextButton.styleFrom(
-                          foregroundColor: AppColors.secondary,
+                          foregroundColor: AppColors.neutral,
                         ),
                         icon: const Icon(Icons.help_outline),
                         label: const Text('Take the app tour again'),

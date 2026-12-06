@@ -27,6 +27,15 @@ class ChatMessage {
   @HiveField(6, defaultValue: false)
   final bool seen;
 
+  @HiveField(7, defaultValue: 0)
+  final int loraPartsTotal;
+
+  @HiveField(8, defaultValue: 0)
+  final int loraPartsSent;
+
+  @HiveField(9, defaultValue: false)
+  final bool loraSendFailed;
+
   const ChatMessage({
     required this.messageId,
     required this.senderId,
@@ -35,9 +44,17 @@ class ChatMessage {
     required this.timestamp,
     this.hopCount = 0,
     this.seen = false,
+    this.loraPartsTotal = 0,
+    this.loraPartsSent = 0,
+    this.loraSendFailed = false,
   });
 
-  ChatMessage copyWith({bool? seen}) {
+  ChatMessage copyWith({
+    bool? seen,
+    int? loraPartsTotal,
+    int? loraPartsSent,
+    bool? loraSendFailed,
+  }) {
     return ChatMessage(
       messageId: messageId,
       senderId: senderId,
@@ -46,6 +63,9 @@ class ChatMessage {
       timestamp: timestamp,
       hopCount: hopCount,
       seen: seen ?? this.seen,
+      loraPartsTotal: loraPartsTotal ?? this.loraPartsTotal,
+      loraPartsSent: loraPartsSent ?? this.loraPartsSent,
+      loraSendFailed: loraSendFailed ?? this.loraSendFailed,
     );
   }
 }

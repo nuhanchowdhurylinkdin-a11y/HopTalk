@@ -207,6 +207,29 @@ class ChatStorageService extends GetxService {
     await _conversations.put(peerId, meta);
   }
 
+  Future<void> updateMessage({
+    required String peerId,
+    required ChatMessage message,
+  }) async {
+    final LazyBox<ChatMessage> box = await _boxFor(peerId);
+    for (final key in box.keys) {
+      final ChatMessage? existing = await box.get(key);
+      if (existing?.messageId == message.messageId) {
+        await box.put(key, message);
+        return;
+      }
+    }
+  }
+
+  Future<bool> hasMessage(String peerId, String messageId) async {
+    final LazyBox<ChatMessage> box = await _boxFor(peerId);
+    for (final key in box.keys) {
+      final ChatMessage? message = await box.get(key);
+      if (message?.messageId == messageId) return true;
+    }
+    return false;
+  }
+
   Future<void> _trimIfNeeded(LazyBox<ChatMessage> box) async {
     if (box.length <= maxMessagesPerConversation + _trimBatch) return;
 

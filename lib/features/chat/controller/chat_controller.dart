@@ -32,6 +32,7 @@ class ChatController extends GetxController {
   bool _ackQueued = false;
 
   bool isMine(ChatMessage message) => message.senderId == _mesh.currentUserId;
+  bool get canSendMessage => _mesh.canSendMessageTo(peerId);
 
   bool _belongsToThisChat(ChatMessage message) {
     return message.senderId == peerId || message.targetId == peerId;
@@ -110,8 +111,13 @@ class ChatController extends GetxController {
   }
 
   void _insertLive(ChatMessage message) {
-    final bool exists = messages.any((m) => m.messageId == message.messageId);
-    if (exists) return;
+    final int existingIndex = messages.indexWhere(
+      (m) => m.messageId == message.messageId,
+    );
+    if (existingIndex >= 0) {
+      messages[existingIndex] = message;
+      return;
+    }
     messages.insert(0, message);
   }
 
@@ -169,11 +175,33 @@ class ChatController extends GetxController {
 
   Future<bool> send(String text, {bool forceLora = false}) async {
     final String trimmed = text.trim();
-    if (trimmed.isEmpty || _isSending) return false;
+    if (trimmed.isEmpty || _isSending || !canSendMessage) return false;
 
     _isSending = true;
     try {
       return await _mesh.broadcastMessage(peerId, trimmed, forceLora);
+    } finally {
+      _isSending = false;
+    }
+  }
+
+  Future<bool> resendLoraMessage(ChatMessage message) async {
+    if (!isMine(message) ||
+        message.loraPartsTotal == 0 ||
+        _isSending ||
+        !canSendMessage) {
+      return false;
+    }
+
+    _isSending = true;
+    try {
+      return await _mesh.broadcastMessage(
+        peerId,
+        message.body,
+        true,
+        existingMessageId: message.messageId,
+        existingTimestamp: message.timestamp,
+      );
     } finally {
       _isSending = false;
     }

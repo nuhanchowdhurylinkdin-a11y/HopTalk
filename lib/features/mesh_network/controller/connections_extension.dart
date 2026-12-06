@@ -41,6 +41,7 @@ extension MeshConnections on MeshNetworkController {
           _endpointNames[endpointId] = parsed[1];
           discoveredDevices[endpointId] = parsed[1];
 
+          update();
           _considerConnecting(endpointId, userName);
         },
         onEndpointLost: (String? endpointId) {
@@ -96,6 +97,7 @@ extension MeshConnections on MeshNetworkController {
     }
 
     _pendingEndpoints.add(endpointId);
+    update();
 
     try {
       await Nearby().requestConnection(
@@ -149,6 +151,7 @@ extension MeshConnections on MeshNetworkController {
     _pendingEndpoints.add(endpointId);
     if (remoteUserId.isNotEmpty) _endpointUserIds[endpointId] = remoteUserId;
     _endpointNames[endpointId] = parsed[1];
+    update();
 
     try {
       await Nearby().acceptConnection(

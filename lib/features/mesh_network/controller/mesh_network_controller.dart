@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:hop_talk/core/utils/constants/colors.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:get/get.dart';
 import 'package:hop_talk/features/chat/models/chat_message.dart';
@@ -12,6 +14,7 @@ import 'package:hop_talk/features/chat/service/chat_storage_service.dart';
 import 'package:hop_talk/features/home/controller/home_controller.dart';
 import 'package:hop_talk/features/setup/models/user_profile.dart';
 import 'package:hop_talk/features/mesh_network/service/crypto_service.dart';
+import 'package:hop_talk/features/mesh_network/service/android_connectivity_service.dart';
 import 'package:location/location.dart' as loc;
 import 'package:nearby_connections/nearby_connections.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -52,6 +55,36 @@ class MeshNetworkController extends GetxController {
 
   String get currentUserId => _currentUserId;
   String get publicKeyBase64 => _crypto.publicKeyBase64;
+
+  bool canSendMessageTo(String peerId) {
+    final String? publicKey = knownProfiles[peerId]?['publicKey'] as String?;
+    if (publicKey == null || publicKey.isEmpty) return false;
+
+    final bool hasRoute = routingTable.containsKey(peerId);
+    if (hasRoute) return connectedEndpoints.isNotEmpty;
+
+    final RouteEntry? gateway = bestGateway();
+    if (gateway == null) return false;
+    if (gateway.nextHopId == 'SELF') return isEsp32Connected.value;
+    return connectedEndpoints.isNotEmpty;
+  }
+
+  String? connectionStatusForPeer(String peerId, String peerName) {
+    if (canSendMessageTo(peerId)) return null;
+
+    final String? publicKey = knownProfiles[peerId]?['publicKey'] as String?;
+    final bool hasKey = publicKey != null && publicKey.isNotEmpty;
+    final bool peerSeen = _endpointUserIds.values.contains(peerId);
+
+    if (!hasKey && peerSeen && !routingTable.containsKey(peerId)) {
+      return 'Connecting to $peerName…';
+    }
+    if (!hasKey && routingTable.containsKey(peerId)) {
+      return 'Securing your chat with $peerName…';
+    }
+    if (!hasKey) return 'Searching for $peerName nearby…';
+    return 'Finding a route…';
+  }
 
   String get myFingerprint =>
       QrContactData.fingerprintOf(_crypto.publicKeyBase64);
@@ -94,6 +127,8 @@ class MeshNetworkController extends GetxController {
 
   final Set<String> _processedMessageIds = {};
   final int _maxCacheSize = 200;
+  final Map<String, LoraMessageAssembly> _loraMessageAssemblies = {};
+  final Set<String> _completedLoraMessageIds = {};
 
   final Map<String, RouteEntry> routingTable = {};
 
@@ -115,6 +150,9 @@ class MeshNetworkController extends GetxController {
 
   int? _sdkInt;
   Timer? _routeRefreshTimer;
+  Timer? _radioMonitorTimer;
+  final Set<String> _radioWarningsShown = {};
+  bool _radioMonitorBusy = false;
 
   String _ownImage = '';
   int _profileVersion = 0;
@@ -146,6 +184,7 @@ class MeshNetworkController extends GetxController {
 
       await startMeshNode(_userName);
       _startRouteRefresh();
+      _startRadioMonitor();
     } else {
       Get.snackbar(
         "Permission Required",
@@ -212,6 +251,8 @@ class MeshNetworkController extends GetxController {
     Nearby().stopDiscovery();
     Nearby().stopAllEndpoints();
     _resetState(notify: false);
+    _radioMonitorTimer?.cancel();
+    _radioMonitorTimer = null;
     _messageStreamController.close();
     _seenStreamController.close();
     _esp32ConnectionSub?.cancel();
@@ -232,6 +273,11 @@ class MeshNetworkController extends GetxController {
     _endpointUserIds.clear();
     _endpointNames.clear();
     _pendingIncoming.clear();
+    for (final assembly in _loraMessageAssemblies.values) {
+      assembly.expiryTimer?.cancel();
+    }
+    _loraMessageAssemblies.clear();
+    _completedLoraMessageIds.clear();
 
     isAdvertising.value = false;
     isDiscovering.value = false;
@@ -242,4 +288,23 @@ class MeshNetworkController extends GetxController {
   void _log(String message) {
     if (kDebugMode) debugPrint("[Mesh] $message");
   }
+}
+
+class LoraMessageAssembly {
+  LoraMessageAssembly({
+    required this.senderId,
+    required this.targetId,
+    required this.messageId,
+    required this.partCount,
+    required this.hopCount,
+  });
+
+  final String senderId;
+  final String targetId;
+  final String messageId;
+  final int partCount;
+  final int hopCount;
+  final Map<int, Uint8List> parts = {};
+  DateTime updatedAt = DateTime.now();
+  Timer? expiryTimer;
 }

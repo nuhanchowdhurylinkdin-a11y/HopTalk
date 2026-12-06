@@ -80,6 +80,21 @@ class MyApp extends StatelessWidget {
               surface: AppColors.background,
             ),
         fontFamily: 'Inter',
+        textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(foregroundColor: AppColors.neutral),
+        ),
+        elevatedButtonTheme: ElevatedButtonThemeData(
+          style: ElevatedButton.styleFrom(foregroundColor: AppColors.neutral),
+        ),
+        outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(foregroundColor: AppColors.neutral),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(foregroundColor: AppColors.neutral),
+        ),
+        popupMenuTheme: const PopupMenuThemeData(
+          textStyle: TextStyle(color: AppColors.neutral),
+        ),
       ),
       initialRoute: initialRoute,
       getPages: AppRoutes.routes,
