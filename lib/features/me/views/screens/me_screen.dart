@@ -16,6 +16,7 @@ import 'package:hop_talk/features/home/controller/home_controller.dart';
 import 'package:hop_talk/features/home/views/widgets/build_profile_image.dart';
 import 'package:hop_talk/features/home/views/widgets/mesh_status.dart';
 import 'package:hop_talk/features/mesh_network/controller/mesh_network_controller.dart';
+import 'package:hop_talk/features/notifications/notification_settings_service.dart';
 import 'package:hop_talk/features/setup/models/user_profile.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
@@ -52,6 +53,7 @@ class _MeScreenState extends State<MeScreen> {
   final ImagePicker _imagePicker = ImagePicker();
   final Set<String> _temporaryImagePaths = {};
   late final HomeController _homeController;
+  late final NotificationSettingsService _notificationSettings;
   late final TextEditingController _nameController;
   UserProfile? _originalProfile;
   String _avatar = '';
@@ -63,6 +65,7 @@ class _MeScreenState extends State<MeScreen> {
   void initState() {
     super.initState();
     _homeController = Get.find<HomeController>();
+    _notificationSettings = Get.find<NotificationSettingsService>();
     _originalProfile = _homeController.userProfileData.value;
     _avatar = _originalProfile?.avatar ?? '';
     _imagePath = _originalProfile?.imagePath ?? '';
@@ -240,6 +243,8 @@ class _MeScreenState extends State<MeScreen> {
                         },
                       ),
                       SizedBox(height: layout.sectionGap),
+                      _buildNotificationSettings(),
+                      SizedBox(height: layout.sectionGap),
                       ElevatedButton.icon(
                         onPressed: _isSaving ? null : _saveProfile,
                         style: ElevatedButton.styleFrom(
@@ -331,6 +336,54 @@ class _MeScreenState extends State<MeScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildNotificationSettings() {
+    return Card(
+      color: AppColors.primarySurface,
+      elevation: 0,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+            child: Text(
+              'Notifications',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+          ),
+          Obx(
+            () => SwitchListTile(
+              title: const Text('Pause all notifications'),
+              subtitle: const Text('You can still receive messages in chat.'),
+              value: _notificationSettings.appMuted.value,
+              onChanged: _notificationSettings.setAppMuted,
+            ),
+          ),
+          Obx(
+            () => ListTile(
+              leading: const Icon(Icons.music_note_outlined),
+              title: const Text('Default message sound'),
+              subtitle: Text(_notificationSettings.defaultSoundName.value),
+              onTap: () => _notificationSettings.pickSound(),
+              trailing: PopupMenuButton<String>(
+                onSelected: (value) {
+                  if (value == 'default') {
+                    _notificationSettings.useDefaultSound();
+                  }
+                },
+                itemBuilder: (context) => const [
+                  PopupMenuItem(
+                    value: 'default',
+                    child: Text('Use device default'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
