@@ -5,6 +5,7 @@ import 'package:hop_talk/core/utils/helpers/app_helpers.dart';
 import 'package:hop_talk/features/chat/controller/chat_controller.dart';
 import 'package:hop_talk/features/home/views/widgets/build_profile_image.dart';
 import 'package:hop_talk/features/mesh_network/controller/mesh_network_controller.dart';
+import 'package:hop_talk/features/notifications/notification_settings_service.dart';
 import 'package:hop_talk/features/setup/models/user_profile.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -62,6 +63,47 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _showNotificationOptions() async {
+    final NotificationSettingsService notifications =
+        Get.find<NotificationSettingsService>();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Obx(
+          () => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SwitchListTile(
+                title: Text('Mute ${widget.peerName}'),
+                subtitle: const Text('Hide notifications from this person.'),
+                value: notifications.mutedPeers[widget.peerId] ?? false,
+                onChanged: (muted) =>
+                    notifications.setPeerMuted(widget.peerId, muted),
+              ),
+              ListTile(
+                leading: const Icon(Icons.music_note_outlined),
+                title: const Text('Notification sound'),
+                subtitle: Text(
+                  notifications.peerSoundNames[widget.peerId] ??
+                      notifications.defaultSoundName.value,
+                ),
+                onTap: () => notifications.pickSound(peerId: widget.peerId),
+              ),
+              ListTile(
+                leading: const Icon(Icons.restart_alt),
+                title: const Text('Use default sound'),
+                onTap: () =>
+                    notifications.useDefaultSound(peerId: widget.peerId),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   String _time(int millis) {
     final DateTime t = DateTime.fromMillisecondsSinceEpoch(millis);
     final String h = t.hour.toString().padLeft(2, '0');
@@ -74,6 +116,13 @@ class _ChatScreenState extends State<ChatScreen> {
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
+        actions: [
+          IconButton(
+            tooltip: 'Notification settings',
+            onPressed: _showNotificationOptions,
+            icon: const Icon(Icons.notifications_outlined),
+          ),
+        ],
         title: Row(
           children: [
             CircleAvatar(
