@@ -12,6 +12,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'features/chat/models/chat_message.dart';
 import 'features/chat/service/chat_storage_service.dart';
+import 'features/notifications/notification_settings_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,6 +24,10 @@ void main() async {
   Hive.registerAdapter(ChatMessageAdapter());
   await Get.putAsync<ChatStorageService>(
     () => ChatStorageService().init(),
+    permanent: true,
+  );
+  await Get.putAsync<NotificationSettingsService>(
+    () => NotificationSettingsService().init(),
     permanent: true,
   );
   FlutterCryptography.enable();

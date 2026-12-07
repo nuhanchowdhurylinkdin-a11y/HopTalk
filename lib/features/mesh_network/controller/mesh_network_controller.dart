@@ -7,6 +7,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:hop_talk/core/utils/constants/colors.dart';
+import 'package:hop_talk/features/notifications/notification_settings_service.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:get/get.dart';
 import 'package:hop_talk/features/chat/models/chat_message.dart';
@@ -32,7 +33,7 @@ part 'routing_extension.dart';
 part 'esp32_extension.dart';
 part 'contacts_extension.dart';
 
-class MeshNetworkController extends GetxController {
+class MeshNetworkController extends GetxController with WidgetsBindingObserver {
   HomeController get _homeController => Get.find<HomeController>();
   ChatStorageService get _chatStorage => Get.find<ChatStorageService>();
 
@@ -185,6 +186,9 @@ class MeshNetworkController extends GetxController {
       await startMeshNode(_userName);
       _startRouteRefresh();
       _startRadioMonitor();
+      unawaited(
+        Get.find<NotificationSettingsService>().startBackgroundService(),
+      );
     } else {
       Get.snackbar(
         "Permission Required",
@@ -238,6 +242,7 @@ class MeshNetworkController extends GetxController {
 
   @override
   void onInit() {
+    WidgetsBinding.instance.addObserver(this);
     _esp32ConnectionSub = _esp32Ble.connectionStream.listen(setEsp32Connected);
     _esp32DataSub = _esp32Ble.dataStream.listen(handleLoraBytes);
     _loadSavedContacts();
@@ -246,7 +251,18 @@ class MeshNetworkController extends GetxController {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    unawaited(
+      Get.find<NotificationSettingsService>().setAppForeground(
+        state == AppLifecycleState.resumed ||
+            state == AppLifecycleState.inactive,
+      ),
+    );
+  }
+
+  @override
   void onClose() {
+    WidgetsBinding.instance.removeObserver(this);
     Nearby().stopAdvertising();
     Nearby().stopDiscovery();
     Nearby().stopAllEndpoints();

@@ -521,6 +521,15 @@ extension MeshMessaging on MeshNetworkController {
       hopCount: packet['hopCount'] is int ? packet['hopCount'] as int : 0,
     );
     await _saveAndEmit(message.senderId, message, isIncoming: true);
+    if (Get.isRegistered<NotificationSettingsService>()) {
+      unawaited(
+        Get.find<NotificationSettingsService>().showIncoming(
+          peerId: message.senderId,
+          senderName: displayNameOf(message.senderId),
+          message: message.body,
+        ),
+      );
+    }
   }
 
   Future<void> _saveAndEmit(
