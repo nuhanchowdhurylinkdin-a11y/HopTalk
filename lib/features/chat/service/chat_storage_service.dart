@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 import 'package:hive/hive.dart';
 import 'package:hop_talk/features/chat/models/chat_message.dart';
 import 'package:hop_talk/features/chat/service/image_attachment_service.dart';
+import 'package:hop_talk/features/chat/service/voice_attachment_service.dart';
 
 class ChatPage {
   const ChatPage({
@@ -197,6 +198,8 @@ class ChatStorageService extends GetxService {
     }
     meta['lastBody'] = ImageAttachmentService.isImageMessage(message.body)
         ? 'Photo'
+        : VoiceAttachmentService.isVoiceMessage(message.body)
+        ? 'Voice message'
         : String.fromCharCodes(message.body.runes.take(_previewLength));
     meta['lastTimestamp'] = message.timestamp;
     meta['lastIsMine'] = !isIncoming;

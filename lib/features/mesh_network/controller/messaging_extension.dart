@@ -1,6 +1,7 @@
 part of 'mesh_network_controller.dart';
 
 const String _imageAckPrefix = '__hoptalk_image_ack:';
+const String _voiceAckPrefix = '__hoptalk_voice_ack:';
 const int _nearbyImageFragmentThresholdBytes = 20 * 1024;
 
 extension MeshMessaging on MeshNetworkController {
@@ -90,15 +91,151 @@ extension MeshMessaging on MeshNetworkController {
       return;
     }
 
-    final String? plainText = await _crypto.decrypt(body, senderKey);
-    if (plainText == null) {
+    Uint8List clearBytes;
+    try {
+      clearBytes = await _crypto.decryptBytes(base64Decode(body), senderKey);
+    } catch (e) {
       _log("Could not decrypt message from $senderId");
+      return;
+    }
+
+    if (await _receiveVoiceFragment(packet, clearBytes)) return;
+
+    final String plainText;
+    try {
+      plainText = utf8.decode(clearBytes);
+    } catch (_) {
+      _log('Discarded decrypted payload with invalid text encoding');
       return;
     }
 
     if (await _receiveLoraFragment(packet, plainText)) return;
 
     await _storeIncomingMessage(packet, plainText);
+  }
+
+  Future<bool> _receiveVoiceFragment(
+    Map<String, dynamic> packet,
+    Uint8List bytes,
+  ) async {
+    if (!VoiceAttachmentService.isFragment(bytes)) return false;
+    final ByteData data = ByteData.sublistView(bytes);
+    final String logicalId = bytes
+        .sublist(4, 12)
+        .map((int byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
+    final int index = data.getUint16(12, Endian.little);
+    final int count = data.getUint16(14, Endian.little);
+    final int durationMs = data.getUint16(16, Endian.little);
+    final int bitrateKbps = data.getUint8(18);
+    if (count < 1 ||
+        count > VoiceAttachmentService.maxFragmentCount ||
+        index >= count ||
+        durationMs < 1 ||
+        durationMs > VoiceAttachmentService.maxDurationMs ||
+        !VoiceAttachmentService.isValidBitrate(bitrateKbps)) {
+      return true;
+    }
+
+    final String senderId = packet['senderId'] as String;
+    final String targetId = packet['targetId'] as String;
+    final String key = '$senderId:$logicalId';
+    if (_completedVoiceMessageIds.contains(key) ||
+        await _chatStorage.hasMessage(senderId, logicalId)) {
+      _completedVoiceMessageIds.add(key);
+      await _sendVoiceAck(
+        senderId,
+        logicalId,
+        viaLora: packet['viaLora'] == true,
+      );
+      return true;
+    }
+
+    if (!_loraMessageAssemblies.containsKey(key) &&
+        _loraMessageAssemblies.length >= 20) {
+      final String oldestKey = _loraMessageAssemblies.entries
+          .reduce(
+            (a, b) => a.value.updatedAt.isBefore(b.value.updatedAt) ? a : b,
+          )
+          .key;
+      _loraMessageAssemblies.remove(oldestKey)?.expiryTimer?.cancel();
+    }
+    final LoraMessageAssembly assembly = _loraMessageAssemblies.putIfAbsent(
+      key,
+      () =>
+          LoraMessageAssembly(
+              senderId: senderId,
+              targetId: targetId,
+              messageId: logicalId,
+              partCount: count,
+              hopCount: packet['hopCount'] is int
+                  ? packet['hopCount'] as int
+                  : 0,
+            )
+            ..isVoice = true
+            ..voiceDurationMs = durationMs
+            ..voiceBitrateKbps = bitrateKbps,
+    );
+    if (!assembly.isVoice ||
+        assembly.partCount != count ||
+        assembly.targetId != targetId ||
+        assembly.voiceDurationMs != durationMs ||
+        assembly.voiceBitrateKbps != bitrateKbps) {
+      _loraMessageAssemblies.remove(key)?.expiryTimer?.cancel();
+      return true;
+    }
+
+    final Uint8List part = Uint8List.sublistView(bytes, 19);
+    if (part.isEmpty || part.length > LoRaCodec.maxLoraPlaintextBytes - 19) {
+      return true;
+    }
+    final Uint8List? previous = assembly.parts[index];
+    if (previous != null && !listEquals(previous, part)) {
+      _loraMessageAssemblies.remove(key)?.expiryTimer?.cancel();
+      return true;
+    }
+    assembly.parts.putIfAbsent(index, () => part);
+    assembly.updatedAt = DateTime.now();
+    assembly.expiryTimer?.cancel();
+    assembly.expiryTimer = Timer(const Duration(minutes: 10), () {
+      if (identical(_loraMessageAssemblies[key], assembly)) {
+        _loraMessageAssemblies.remove(key);
+        _log('Discarded incomplete voice note $logicalId after 10 minutes');
+      }
+    });
+    if (assembly.parts.length != count) return true;
+
+    final BytesBuilder joined = BytesBuilder(copy: false);
+    for (int i = 0; i < count; i++) {
+      final Uint8List? chunk = assembly.parts[i];
+      if (chunk == null) return true;
+      joined.add(chunk);
+    }
+    final Uint8List audio = joined.takeBytes();
+    if (audio.length > VoiceAttachmentService.maxAudioBytes) {
+      _loraMessageAssemblies.remove(key)?.expiryTimer?.cancel();
+      return true;
+    }
+    _loraMessageAssemblies.remove(key)?.expiryTimer?.cancel();
+    _completedLoraMessageIds.add(key);
+    _completedVoiceMessageIds.add(key);
+    if (_completedVoiceMessageIds.length > _maxCacheSize) {
+      _completedVoiceMessageIds.remove(_completedVoiceMessageIds.first);
+    }
+    if (_completedLoraMessageIds.length > _maxCacheSize) {
+      _completedLoraMessageIds.remove(_completedLoraMessageIds.first);
+    }
+    final String body = VoiceAttachmentService.encodeMessage(
+      audio,
+      durationMs: durationMs,
+      bitrateKbps: bitrateKbps,
+    );
+    await _storeIncomingMessage({
+      ...packet,
+      'messageId': logicalId,
+      'hopCount': assembly.hopCount,
+    }, body);
+    return true;
   }
 
   Future<bool> _receiveLoraFragment(
@@ -278,17 +415,22 @@ extension MeshMessaging on MeshNetworkController {
 
     final List<String> ids = [];
     for (final String receivedId in receivedIds) {
-      if (!receivedId.startsWith(_imageAckPrefix)) {
+      final String? ackPrefix = receivedId.startsWith(_imageAckPrefix)
+          ? _imageAckPrefix
+          : receivedId.startsWith(_voiceAckPrefix)
+          ? _voiceAckPrefix
+          : null;
+      if (ackPrefix == null) {
         ids.add(receivedId);
         continue;
       }
 
-      final String imageId = receivedId.substring(_imageAckPrefix.length);
-      final Completer<bool>? pendingAck = _pendingImageAcks[imageId];
-      if (RegExp(r'^[0-9a-f]{16}$').hasMatch(imageId) &&
+      final String transferId = receivedId.substring(ackPrefix.length);
+      final Completer<bool>? pendingAck = _pendingImageAcks[transferId];
+      if (RegExp(r'^[0-9a-f]{16}$').hasMatch(transferId) &&
           pendingAck != null &&
           !pendingAck.isCompleted) {
-        _log('Received image receipt $imageId from $senderId');
+        _log('Received transfer receipt $transferId from $senderId');
         pendingAck.complete(true);
       }
     }
@@ -369,6 +511,17 @@ extension MeshMessaging on MeshNetworkController {
       '$_imageAckPrefix$messageId',
     ], viaLora: viaLora);
     _log('Image receipt $messageId ${sent ? 'sent' : 'could not be sent'}');
+  }
+
+  Future<void> _sendVoiceAck(
+    String peerId,
+    String messageId, {
+    bool viaLora = false,
+  }) async {
+    final bool sent = await sendSeenReceipt(peerId, <String>[
+      '$_voiceAckPrefix$messageId',
+    ], viaLora: viaLora);
+    _log('Voice receipt $messageId ${sent ? 'sent' : 'could not be sent'}');
   }
 
   Future<void> _flushPendingFor(String userId) async {
@@ -587,12 +740,22 @@ extension MeshMessaging on MeshNetworkController {
         ? packet['logicalMessageId'] as String
         : packet['messageId'] as String;
     final bool isImage = ImageAttachmentService.isImageMessage(plainText);
-    if (isImage && await _chatStorage.hasMessage(senderId, messageId)) {
-      await _sendImageAck(
-        senderId,
-        messageId,
-        viaLora: packet['viaLora'] == true,
-      );
+    final bool isVoice = VoiceAttachmentService.isVoiceMessage(plainText);
+    if ((isImage || isVoice) &&
+        await _chatStorage.hasMessage(senderId, messageId)) {
+      if (isImage) {
+        await _sendImageAck(
+          senderId,
+          messageId,
+          viaLora: packet['viaLora'] == true,
+        );
+      } else {
+        await _sendVoiceAck(
+          senderId,
+          messageId,
+          viaLora: packet['viaLora'] == true,
+        );
+      }
       return;
     }
 
@@ -611,13 +774,23 @@ extension MeshMessaging on MeshNetworkController {
         messageId,
         viaLora: packet['viaLora'] == true,
       );
+    } else if (isVoice) {
+      await _sendVoiceAck(
+        senderId,
+        messageId,
+        viaLora: packet['viaLora'] == true,
+      );
     }
     if (Get.isRegistered<NotificationSettingsService>()) {
       unawaited(
         Get.find<NotificationSettingsService>().showIncoming(
           peerId: message.senderId,
           senderName: displayNameOf(message.senderId),
-          message: isImage ? 'Photo' : message.body,
+          message: isImage
+              ? 'Photo'
+              : isVoice
+              ? 'Voice message'
+              : message.body,
         ),
       );
     }
@@ -628,12 +801,36 @@ extension MeshMessaging on MeshNetworkController {
     final String? senderKey = knownProfiles[senderId]?['publicKey'] as String?;
     if (senderKey == null || senderKey.isEmpty) return;
 
-    final String? plain = await _crypto.decrypt(
-      packet['body'] as String,
-      senderKey,
-    );
-    if (plain == null || !ImageAttachmentService.isImageMessage(plain)) return;
-
+    final Uint8List plainBytes;
+    try {
+      plainBytes = await _crypto.decryptBytes(
+        base64Decode(packet['body'] as String),
+        senderKey,
+      );
+    } catch (_) {
+      return;
+    }
+    if (VoiceAttachmentService.isFragment(plainBytes)) {
+      final String voiceId = plainBytes
+          .sublist(4, 12)
+          .map((int byte) => byte.toRadixString(16).padLeft(2, '0'))
+          .join();
+      if (_completedVoiceMessageIds.contains('$senderId:$voiceId')) {
+        await _sendVoiceAck(
+          senderId,
+          voiceId,
+          viaLora: packet['viaLora'] == true,
+        );
+      }
+      return;
+    }
+    final String? plain;
+    try {
+      plain = utf8.decode(plainBytes);
+    } catch (_) {
+      return;
+    }
+    if (!ImageAttachmentService.isImageMessage(plain)) return;
     final String messageId = packet['logicalMessageId'] is String
         ? packet['logicalMessageId'] as String
         : packet['messageId'] as String;
@@ -819,6 +1016,9 @@ extension MeshMessaging on MeshNetworkController {
     int? existingTimestamp,
     bool isImageTransfer = false,
     int imageSizeLimitKb = 2,
+    bool isVoiceTransfer = false,
+    int voiceDurationMs = 0,
+    int voiceBitrateKbps = 12,
   }) async {
     final String? peerPublicKey =
         knownProfiles[targetUserId]?['publicKey'] as String?;
@@ -842,6 +1042,32 @@ extension MeshMessaging on MeshNetworkController {
       return false;
     }
 
+    if (isVoiceTransfer) {
+      final Uint8List? audio = VoiceAttachmentService.decodeMessage(
+        messageBody,
+      );
+      if (audio == null ||
+          audio.length > VoiceAttachmentService.maxAudioBytes ||
+          voiceDurationMs < 1 ||
+          voiceDurationMs > VoiceAttachmentService.maxDurationMs ||
+          !VoiceAttachmentService.isValidBitrate(voiceBitrateKbps)) {
+        _log('SEND FAIL: invalid voice attachment');
+        return false;
+      }
+      return _broadcastVoiceFragments(
+        targetUserId: targetUserId,
+        audio: audio,
+        peerPublicKey: peerPublicKey,
+        messageBody: messageBody,
+        messageId: existingMessageId ?? _generateMessageId(),
+        timestamp: existingTimestamp ?? DateTime.now().millisecondsSinceEpoch,
+        durationMs: voiceDurationMs,
+        bitrateKbps: voiceBitrateKbps,
+        useLora: useLora,
+        gateway: gateway,
+        isResend: existingMessageId != null,
+      );
+    }
     final String messageId = existingMessageId ?? _generateMessageId();
 
     if (!useLora &&
@@ -1142,6 +1368,174 @@ extension MeshMessaging on MeshNetworkController {
       'Queued ${parts.length} LoRa fragments via gateway ${_shortId(gateway!.destinationId)}',
     );
     return true;
+  }
+
+  Future<bool> _broadcastVoiceFragments({
+    required String targetUserId,
+    required Uint8List audio,
+    required String peerPublicKey,
+    required String messageBody,
+    required String messageId,
+    required int timestamp,
+    required int durationMs,
+    required int bitrateKbps,
+    required bool useLora,
+    required RouteEntry? gateway,
+    required bool isResend,
+  }) async {
+    const int chunkSize = VoiceAttachmentService.fragmentDataBytes;
+    final int count = (audio.length + chunkSize - 1) ~/ chunkSize;
+    if (count < 1 || count > VoiceAttachmentService.maxFragmentCount) {
+      return false;
+    }
+    final List<Uint8List> fragments = List<Uint8List>.generate(count, (
+      int index,
+    ) {
+      final int start = index * chunkSize;
+      final int end = (start + chunkSize).clamp(0, audio.length);
+      return VoiceAttachmentService.encodeFragment(
+        messageId: messageId,
+        index: index,
+        count: count,
+        durationMs: durationMs,
+        bitrateKbps: bitrateKbps,
+        data: Uint8List.sublistView(audio, start, end),
+      );
+    });
+    ChatMessage outgoing = ChatMessage(
+      messageId: messageId,
+      senderId: _currentUserId,
+      targetId: targetUserId,
+      body: messageBody,
+      timestamp: timestamp,
+      loraPartsTotal: count,
+      loraAttempt: 1,
+      loraTransferStatus: 'sending',
+    );
+    if (isResend) {
+      await _chatStorage.updateMessage(peerId: targetUserId, message: outgoing);
+      _emitMessage(outgoing);
+    } else {
+      await _saveAndEmit(targetUserId, outgoing, isIncoming: false);
+    }
+
+    final Completer<bool> ack = Completer<bool>();
+    _pendingImageAcks[messageId] = ack;
+    bool confirmed = false;
+    bool failed = false;
+    int sentParts = 0;
+    try {
+      for (int attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+          sentParts = 0;
+          outgoing = await _setImageTransferState(
+            peerId: targetUserId,
+            message: outgoing,
+            status: 'retrying',
+            attempt: attempt + 1,
+            countdownSeconds: 0,
+            sentParts: 0,
+          );
+        }
+        for (int i = 0; i < count; i++) {
+          if (ack.isCompleted || isClosed) break;
+          try {
+            final Uint8List encrypted = await _crypto.encryptBytes(
+              fragments[i],
+              peerPublicKey,
+            );
+            final String packetId = _generateMessageId();
+            final Map<String, dynamic> packet = {
+              'isLora': useLora,
+              'messageId': packetId,
+              'senderId': _currentUserId,
+              'targetId': targetUserId,
+              'body': base64Encode(encrypted),
+              'hopCount': 0,
+              'ttl': _defaultTtl,
+              if (useLora) 'gw': gateway!.destinationId,
+            };
+            _rememberMessageId(packetId);
+            final int accepted = useLora
+                ? (gateway!.nextHopId == 'SELF'
+                      ? (await sendToEsp32LoraGateway(packet) ? 1 : 0)
+                      : _forwardPacket(packet))
+                : await _forwardPacketAwaited(packet);
+            if (accepted == 0) {
+              failed = true;
+              _log(
+                '${useLora ? 'LoRa' : 'Nearby'} voice part ${i + 1}/$count was not queued',
+              );
+              break;
+            }
+            sentParts++;
+            outgoing = await _setImageTransferState(
+              peerId: targetUserId,
+              message: outgoing,
+              status: attempt == 0 ? 'sending' : 'retrying',
+              attempt: attempt + 1,
+              countdownSeconds: 0,
+              sentParts: sentParts,
+            );
+            if (useLora && (i + 1) % 10 == 0 && i + 1 < count) {
+              final int pause = switch (bitrateKbps) {
+                <= 8 => 20,
+                <= 12 => 25,
+                <= 16 => 30,
+                _ => 35,
+              };
+              outgoing = await _countDownImageTransfer(
+                peerId: targetUserId,
+                message: outgoing,
+                status: 'pausing',
+                attempt: attempt + 1,
+                seconds: pause,
+              );
+            }
+          } catch (e) {
+            _log('Voice part ${i + 1}/$count failed: $e');
+            failed = true;
+            break;
+          }
+        }
+        if (failed || isClosed) {
+          if (attempt == 0) {
+            failed = false;
+            continue;
+          }
+          break;
+        }
+        if (ack.isCompleted) {
+          confirmed = await ack.future;
+          if (confirmed) break;
+        } else {
+          outgoing = await _countDownImageTransfer(
+            peerId: targetUserId,
+            message: outgoing,
+            status: 'waiting',
+            attempt: attempt + 1,
+            seconds: useLora ? 60 : 15,
+          );
+          if (ack.isCompleted) {
+            confirmed = await ack.future;
+            if (confirmed) break;
+          }
+        }
+      }
+    } finally {
+      if (identical(_pendingImageAcks[messageId], ack)) {
+        _pendingImageAcks.remove(messageId);
+      }
+    }
+    outgoing = outgoing.copyWith(
+      loraSendFailed: !confirmed,
+      loraTransferStatus: confirmed ? 'delivered' : 'failed',
+      loraRetryCountdownSeconds: 0,
+      loraPartsSent: sentParts,
+    );
+    await _chatStorage.updateMessage(peerId: targetUserId, message: outgoing);
+    _emitMessage(outgoing);
+    return confirmed;
   }
 
   Future<bool> _broadcastNearbyImageFragments({
