@@ -14,7 +14,7 @@ class LoRaCodec {
   static const int maxLoraPlaintextBytes =
       maxLoraPayloadBytes - loraHeaderBytes - aesGcmOverheadBytes; // 147 bytes
   static const int maxLoraFragmentDataBytes = 64;
-  static const int maxLoraFragmentCount = 64;
+  static const int maxLoraFragmentCount = 512;
   static const int maxLoraMessageBytes =
       maxLoraFragmentDataBytes * maxLoraFragmentCount;
 
