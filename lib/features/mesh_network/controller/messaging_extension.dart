@@ -1,5 +1,8 @@
 part of 'mesh_network_controller.dart';
 
+const String _imageAckPrefix = '__hoptalk_image_ack:';
+const int _nearbyImageFragmentThresholdBytes = 20 * 1024;
+
 extension MeshMessaging on MeshNetworkController {
   Future<void> _handleIncomingPayload(
     String senderEndpointId,
@@ -42,6 +45,9 @@ extension MeshMessaging on MeshNetworkController {
       if (_isBlockedUser(senderId)) return;
 
       if (!_rememberMessageId(messageId)) {
+        if (targetUserId == _currentUserId && type != 'SEEN') {
+          await _ackDuplicateImagePacket(packet);
+        }
         return;
       }
 
@@ -132,6 +138,13 @@ extension MeshMessaging on MeshNetworkController {
     if (_completedLoraMessageIds.contains(key) ||
         await _chatStorage.hasMessage(senderId, logicalId)) {
       _completedLoraMessageIds.add(key);
+      if (_completedImageMessageIds.contains(key)) {
+        await _sendImageAck(
+          senderId,
+          logicalId,
+          viaLora: packet['viaLora'] == true,
+        );
+      }
       return true;
     }
 
@@ -153,7 +166,15 @@ extension MeshMessaging on MeshNetworkController {
             (a, b) => a.value.updatedAt.isBefore(b.value.updatedAt) ? a : b,
           )
           .key;
-      _loraMessageAssemblies.remove(oldestKey)?.expiryTimer?.cancel();
+      final LoraMessageAssembly? oldest = _loraMessageAssemblies.remove(
+        oldestKey,
+      );
+      oldest?.expiryTimer?.cancel();
+      if (oldest != null) {
+        _log(
+          'Evicted incomplete LoRa message ${oldest.messageId}: ${oldest.parts.length}/${oldest.partCount} parts',
+        );
+      }
     }
 
     final LoraMessageAssembly assembly = _loraMessageAssemblies.putIfAbsent(
@@ -183,9 +204,16 @@ extension MeshMessaging on MeshNetworkController {
     assembly.expiryTimer = Timer(const Duration(minutes: 10), () {
       if (identical(_loraMessageAssemblies[key], assembly)) {
         _loraMessageAssemblies.remove(key);
-        _log('Discarded incomplete LoRa message $logicalId after 10 minutes');
+        _log(
+          'Discarded incomplete message $logicalId after 10 minutes: ${assembly.parts.length}/${assembly.partCount} parts received',
+        );
       }
     });
+    if (assembly.parts.length % 10 == 0) {
+      _log(
+        'Message $logicalId: ${assembly.parts.length}/${assembly.partCount} parts received',
+      );
+    }
     if (assembly.parts.length != assembly.partCount) return true;
 
     final BytesBuilder joined = BytesBuilder(copy: false);
@@ -200,14 +228,19 @@ extension MeshMessaging on MeshNetworkController {
       messageBody = utf8.decode(joined.takeBytes());
     } catch (_) {
       _loraMessageAssemblies.remove(key)?.expiryTimer?.cancel();
-      _log('Discarded incomplete UTF-8 LoRa message $logicalId');
+      _log('Discarded incomplete UTF-8 message $logicalId');
       return true;
     }
 
     _loraMessageAssemblies.remove(key)?.expiryTimer?.cancel();
     _completedLoraMessageIds.add(key);
+    final bool isImage = ImageAttachmentService.isImageMessage(messageBody);
+    if (isImage) _completedImageMessageIds.add(key);
     if (_completedLoraMessageIds.length > _maxCacheSize) {
       _completedLoraMessageIds.remove(_completedLoraMessageIds.first);
+    }
+    if (_completedImageMessageIds.length > _maxCacheSize) {
+      _completedImageMessageIds.remove(_completedImageMessageIds.first);
     }
 
     await _storeIncomingMessage({
@@ -215,6 +248,12 @@ extension MeshMessaging on MeshNetworkController {
       'messageId': logicalId,
       'hopCount': assembly.hopCount,
     }, messageBody);
+    if (isImage) {
+      final String route = packet['viaLora'] == true ? 'LoRa' : 'Nearby';
+      _log(
+        '$route image $logicalId assembled from ${assembly.partCount} parts',
+      );
+    }
     return true;
   }
 
@@ -228,13 +267,30 @@ extension MeshMessaging on MeshNetworkController {
     final String? plain = await _crypto.decrypt(body, senderKey);
     if (plain == null) return;
 
-    List<String> ids;
+    List<String> receivedIds;
     try {
       final decoded = jsonDecode(plain);
       if (decoded is! List) return;
-      ids = decoded.whereType<String>().take(100).toList();
+      receivedIds = decoded.whereType<String>().take(100).toList();
     } catch (e) {
       return;
+    }
+
+    final List<String> ids = [];
+    for (final String receivedId in receivedIds) {
+      if (!receivedId.startsWith(_imageAckPrefix)) {
+        ids.add(receivedId);
+        continue;
+      }
+
+      final String imageId = receivedId.substring(_imageAckPrefix.length);
+      final Completer<bool>? pendingAck = _pendingImageAcks[imageId];
+      if (RegExp(r'^[0-9a-f]{16}$').hasMatch(imageId) &&
+          pendingAck != null &&
+          !pendingAck.isCompleted) {
+        _log('Received image receipt $imageId from $senderId');
+        pendingAck.complete(true);
+      }
     }
     if (ids.isEmpty) return;
 
@@ -252,16 +308,19 @@ extension MeshMessaging on MeshNetworkController {
     }
   }
 
-  Future<bool> sendSeenReceipt(String peerId, List<String> messageIds) async {
+  Future<bool> sendSeenReceipt(
+    String peerId,
+    List<String> messageIds, {
+    bool viaLora = false,
+  }) async {
     if (messageIds.isEmpty) return false;
 
     final String? peerKey = knownProfiles[peerId]?['publicKey'] as String?;
     if (peerKey == null || peerKey.isEmpty) return false;
 
-    final bool inMesh =
-        routingTable.containsKey(peerId) && connectedEndpoints.isNotEmpty;
+    final bool inMesh = connectedEndpoints.isNotEmpty;
     final RouteEntry? gateway = bestGateway();
-    final bool useLora = !inMesh && gateway != null;
+    final bool useLora = gateway != null && (viaLora || !inMesh);
     if (!inMesh && !useLora) return false;
 
     final List<String> ids = useLora
@@ -299,6 +358,17 @@ extension MeshMessaging on MeshNetworkController {
       }
     }
     return _forwardPacket(packet) > 0;
+  }
+
+  Future<void> _sendImageAck(
+    String peerId,
+    String messageId, {
+    bool viaLora = false,
+  }) async {
+    final bool sent = await sendSeenReceipt(peerId, <String>[
+      '$_imageAckPrefix$messageId',
+    ], viaLora: viaLora);
+    _log('Image receipt $messageId ${sent ? 'sent' : 'could not be sent'}');
   }
 
   Future<void> _flushPendingFor(String userId) async {
@@ -512,24 +582,66 @@ extension MeshMessaging on MeshNetworkController {
     Map<String, dynamic> packet,
     String plainText,
   ) async {
+    final String senderId = packet['senderId'] as String;
+    final String messageId = packet['logicalMessageId'] is String
+        ? packet['logicalMessageId'] as String
+        : packet['messageId'] as String;
+    final bool isImage = ImageAttachmentService.isImageMessage(plainText);
+    if (isImage && await _chatStorage.hasMessage(senderId, messageId)) {
+      await _sendImageAck(
+        senderId,
+        messageId,
+        viaLora: packet['viaLora'] == true,
+      );
+      return;
+    }
+
     final ChatMessage message = ChatMessage(
-      messageId: packet['messageId'] as String,
-      senderId: packet['senderId'] as String,
+      messageId: messageId,
+      senderId: senderId,
       targetId: packet['targetId'] as String,
       body: plainText,
       timestamp: DateTime.now().millisecondsSinceEpoch,
       hopCount: packet['hopCount'] is int ? packet['hopCount'] as int : 0,
     );
     await _saveAndEmit(message.senderId, message, isIncoming: true);
+    if (isImage) {
+      await _sendImageAck(
+        senderId,
+        messageId,
+        viaLora: packet['viaLora'] == true,
+      );
+    }
     if (Get.isRegistered<NotificationSettingsService>()) {
       unawaited(
         Get.find<NotificationSettingsService>().showIncoming(
           peerId: message.senderId,
           senderName: displayNameOf(message.senderId),
-          message: message.body,
+          message: isImage ? 'Photo' : message.body,
         ),
       );
     }
+  }
+
+  Future<void> _ackDuplicateImagePacket(Map<String, dynamic> packet) async {
+    final String senderId = packet['senderId'] as String;
+    final String? senderKey = knownProfiles[senderId]?['publicKey'] as String?;
+    if (senderKey == null || senderKey.isEmpty) return;
+
+    final String? plain = await _crypto.decrypt(
+      packet['body'] as String,
+      senderKey,
+    );
+    if (plain == null || !ImageAttachmentService.isImageMessage(plain)) return;
+
+    final String messageId = packet['logicalMessageId'] is String
+        ? packet['logicalMessageId'] as String
+        : packet['messageId'] as String;
+    await _sendImageAck(
+      senderId,
+      messageId,
+      viaLora: packet['viaLora'] == true,
+    );
   }
 
   Future<void> _saveAndEmit(
@@ -610,12 +722,103 @@ extension MeshMessaging on MeshNetworkController {
     }
   }
 
+  Future<int> _forwardPacketAwaited(Map<String, dynamic> packet) async {
+    final Uint8List bytes = Uint8List.fromList(utf8.encode(jsonEncode(packet)));
+    if (bytes.length > _maxPayloadBytes) return 0;
+
+    final dynamic gateway = packet['gw'];
+    final String routeKey = (packet['isLora'] == true && gateway is String)
+        ? gateway
+        : packet['targetId'] as String;
+    final RouteEntry? route = routingTable[routeKey];
+    if (route != null &&
+        route.nextHopId != 'SELF' &&
+        connectedEndpoints.containsKey(route.nextHopId)) {
+      try {
+        await Nearby().sendBytesPayload(route.nextHopId, bytes);
+        return 1;
+      } catch (e) {
+        _log('Image fragment send failed to ${route.nextHopId}: $e');
+        return 0;
+      }
+    }
+
+    int sentCount = 0;
+    for (final String endpointId in connectedEndpoints.keys.toList()) {
+      try {
+        await Nearby().sendBytesPayload(endpointId, bytes);
+        sentCount++;
+      } catch (e) {
+        _log('Image fragment send failed to $endpointId: $e');
+      }
+    }
+    return sentCount;
+  }
+
+  Future<ChatMessage> _setImageTransferState({
+    required String peerId,
+    required ChatMessage message,
+    required String status,
+    required int attempt,
+    required int countdownSeconds,
+    int? sentParts,
+    bool failed = false,
+    bool persist = true,
+  }) async {
+    final ChatMessage updated = message.copyWith(
+      loraTransferStatus: status,
+      loraAttempt: attempt,
+      loraRetryCountdownSeconds: countdownSeconds,
+      loraPartsSent: sentParts,
+      loraSendFailed: failed,
+    );
+    if (persist) {
+      await _chatStorage.updateMessage(peerId: peerId, message: updated);
+    }
+    _emitMessage(updated);
+    return updated;
+  }
+
+  Future<ChatMessage> _countDownImageTransfer({
+    required String peerId,
+    required ChatMessage message,
+    required String status,
+    required int attempt,
+    required int seconds,
+  }) async {
+    ChatMessage current = await _setImageTransferState(
+      peerId: peerId,
+      message: message,
+      status: status,
+      attempt: attempt,
+      countdownSeconds: seconds,
+    );
+    for (int remaining = seconds; remaining > 0; remaining--) {
+      if (isClosed ||
+          _pendingImageAcks[message.messageId]?.isCompleted == true) {
+        break;
+      }
+      current = current.copyWith(loraRetryCountdownSeconds: remaining);
+      _emitMessage(current);
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
+    return _setImageTransferState(
+      peerId: peerId,
+      message: current,
+      status: status,
+      attempt: attempt,
+      countdownSeconds: 0,
+    );
+  }
+
   Future<bool> broadcastMessage(
     String targetUserId,
     String messageBody,
     bool isLora, {
     String? existingMessageId,
     int? existingTimestamp,
+    bool isImageTransfer = false,
+    int imageSizeLimitKb = 2,
   }) async {
     final String? peerPublicKey =
         knownProfiles[targetUserId]?['publicKey'] as String?;
@@ -641,6 +844,19 @@ extension MeshMessaging on MeshNetworkController {
 
     final String messageId = existingMessageId ?? _generateMessageId();
 
+    if (!useLora &&
+        isImageTransfer &&
+        utf8.encode(messageBody).length > _nearbyImageFragmentThresholdBytes) {
+      return _broadcastNearbyImageFragments(
+        targetUserId: targetUserId,
+        messageBody: messageBody,
+        peerPublicKey: peerPublicKey,
+        messageId: messageId,
+        timestamp: existingTimestamp ?? DateTime.now().millisecondsSinceEpoch,
+        isResend: existingMessageId != null,
+      );
+    }
+
     if (!useLora) {
       String encryptedBody;
       try {
@@ -653,36 +869,91 @@ extension MeshMessaging on MeshNetworkController {
       final Map<String, dynamic> packet = {
         "isLora": false,
         "messageId": messageId,
+        if (isImageTransfer) "logicalMessageId": messageId,
         "senderId": _currentUserId,
         "targetId": targetUserId,
         "body": encryptedBody,
         "hopCount": 0,
         "ttl": _defaultTtl,
       };
-      _rememberMessageId(messageId);
-      if (_forwardPacket(packet) == 0) {
+
+      final Completer<bool>? imageAck = isImageTransfer
+          ? Completer<bool>()
+          : null;
+      if (imageAck != null) _pendingImageAcks[messageId] = imageAck;
+
+      bool sent = false;
+      try {
+        for (int attempt = 0; attempt < (isImageTransfer ? 2 : 1); attempt++) {
+          if (attempt > 0) {
+            _log('No receipt for Nearby image $messageId; retrying once');
+            packet['messageId'] = _generateMessageId();
+          }
+          _rememberMessageId(packet['messageId'] as String);
+          if (_forwardPacket(packet) == 0) {
+            break;
+          }
+
+          if (imageAck == null) {
+            sent = true;
+            break;
+          }
+          if (imageAck.isCompleted) {
+            sent = await imageAck.future;
+            if (sent) break;
+          } else {
+            try {
+              sent = await imageAck.future.timeout(const Duration(seconds: 15));
+              if (sent) break;
+            } on TimeoutException {
+              if (attempt > 0) {
+                _log('No Nearby image receipt for $messageId after retry');
+              }
+            }
+          }
+        }
+      } finally {
+        if (imageAck != null &&
+            identical(_pendingImageAcks[messageId], imageAck)) {
+          _pendingImageAcks.remove(messageId);
+        }
+      }
+
+      if (!sent) {
         _log("SEND FAIL: nothing was sent");
         return false;
       }
 
-      await _saveAndEmit(
-        targetUserId,
-        ChatMessage(
-          messageId: messageId,
-          senderId: _currentUserId,
-          targetId: targetUserId,
-          body: messageBody,
-          timestamp: DateTime.now().millisecondsSinceEpoch,
-        ),
-        isIncoming: false,
+      final ChatMessage outgoing = ChatMessage(
+        messageId: messageId,
+        senderId: _currentUserId,
+        targetId: targetUserId,
+        body: messageBody,
+        timestamp: existingTimestamp ?? DateTime.now().millisecondsSinceEpoch,
       );
+      if (existingMessageId == null) {
+        await _saveAndEmit(targetUserId, outgoing, isIncoming: false);
+      } else {
+        await _chatStorage.updateMessage(
+          peerId: targetUserId,
+          message: outgoing,
+        );
+        _emitMessage(outgoing);
+      }
       return true;
     }
 
     final List<Uint8List> parts = _splitLoraMessage(messageBody);
     if (parts.isEmpty || parts.length > LoRaCodec.maxLoraFragmentCount) {
-      _log('SEND FAIL: LoRa messages are limited to 4096 UTF-8 bytes');
+      _log(
+        'SEND FAIL: LoRa messages are limited to ${LoRaCodec.maxLoraMessageBytes} UTF-8 bytes',
+      );
       return false;
+    }
+    if (isImageTransfer) {
+      _log(
+        'Sending image $messageId in ${parts.length} LoRa parts with ${ImageAttachmentService.loraBatchDelaySeconds(imageSizeLimitKb)}s batch pauses',
+      );
     }
 
     ChatMessage outgoing = ChatMessage(
@@ -692,6 +963,8 @@ extension MeshMessaging on MeshNetworkController {
       body: messageBody,
       timestamp: existingTimestamp ?? DateTime.now().millisecondsSinceEpoch,
       loraPartsTotal: parts.length,
+      loraAttempt: isImageTransfer ? 1 : 0,
+      loraTransferStatus: isImageTransfer ? 'sending' : '',
     );
     if (existingMessageId == null) {
       await _saveAndEmit(targetUserId, outgoing, isIncoming: false);
@@ -702,71 +975,333 @@ extension MeshMessaging on MeshNetworkController {
 
     int sentParts = 0;
     bool failed = false;
-    for (int i = 0; i < parts.length; i++) {
-      final String encryptedBody;
-      try {
-        final String fragmentBody = jsonEncode({
-          '__htf': 1,
-          'm': messageId,
-          'i': i,
-          'n': parts.length,
-          'd': base64Encode(parts[i]),
-        });
-        if (utf8.encode(fragmentBody).length >
-            LoRaCodec.maxLoraPlaintextBytes) {
-          throw StateError('LoRa fragment metadata exceeds packet capacity');
+    bool imageAcknowledged = false;
+    final Completer<bool>? imageAck = isImageTransfer
+        ? Completer<bool>()
+        : null;
+    if (imageAck != null) _pendingImageAcks[messageId] = imageAck;
+
+    try {
+      final int attempts = isImageTransfer ? 2 : 1;
+      for (int attempt = 0; attempt < attempts; attempt++) {
+        if (attempt > 0) {
+          _log('No receipt for image $messageId; retrying its LoRa parts once');
+          sentParts = 0;
+          outgoing = await _setImageTransferState(
+            peerId: targetUserId,
+            message: outgoing,
+            status: 'retrying',
+            attempt: attempt + 1,
+            countdownSeconds: 0,
+            sentParts: 0,
+          );
         }
-        encryptedBody = await _crypto.encrypt(fragmentBody, peerPublicKey);
-      } catch (e) {
-        _log('LoRa fragment ${i + 1} encryption failed: $e');
-        failed = true;
-        break;
-      }
 
-      final String packetId = _generateMessageId();
-      final Map<String, dynamic> packet = {
-        'isLora': true,
-        'messageId': packetId,
-        'senderId': _currentUserId,
-        'targetId': targetUserId,
-        'body': encryptedBody,
-        'hopCount': 0,
-        'ttl': _defaultTtl,
-        'gw': gateway!.destinationId,
-      };
-      _rememberMessageId(packetId);
+        for (int i = 0; i < parts.length; i++) {
+          if (imageAck?.isCompleted == true) break;
 
-      final int accepted;
-      if (gateway.nextHopId == 'SELF') {
-        accepted = await sendToEsp32LoraGateway(packet) ? 1 : 0;
-      } else {
-        accepted = _forwardPacket(packet);
-      }
-      if (accepted == 0) {
-        _log('LoRa fragment ${i + 1}/${parts.length} was not queued');
-        failed = true;
-        break;
-      }
+          final String encryptedBody;
+          try {
+            final String fragmentBody = jsonEncode({
+              '__htf': 1,
+              'm': messageId,
+              'i': i,
+              'n': parts.length,
+              'd': base64Encode(parts[i]),
+            });
+            if (utf8.encode(fragmentBody).length >
+                LoRaCodec.maxLoraPlaintextBytes) {
+              throw StateError(
+                'LoRa fragment metadata exceeds packet capacity',
+              );
+            }
+            encryptedBody = await _crypto.encrypt(fragmentBody, peerPublicKey);
+          } catch (e) {
+            _log('LoRa fragment ${i + 1} encryption failed: $e');
+            failed = true;
+            break;
+          }
 
-      sentParts++;
+          final String packetId = _generateMessageId();
+          final Map<String, dynamic> packet = {
+            'isLora': true,
+            'messageId': packetId,
+            'senderId': _currentUserId,
+            'targetId': targetUserId,
+            'body': encryptedBody,
+            'hopCount': 0,
+            'ttl': _defaultTtl,
+            'gw': gateway!.destinationId,
+          };
+          _rememberMessageId(packetId);
+
+          final int accepted;
+          if (gateway.nextHopId == 'SELF') {
+            accepted = await sendToEsp32LoraGateway(packet) ? 1 : 0;
+          } else {
+            accepted = _forwardPacket(packet);
+          }
+          if (accepted == 0) {
+            _log('LoRa fragment ${i + 1}/${parts.length} was not queued');
+            failed = true;
+            break;
+          }
+
+          if (isImageTransfer) {
+            sentParts++;
+            outgoing = await _setImageTransferState(
+              peerId: targetUserId,
+              message: outgoing,
+              status: attempt == 0 ? 'sending' : 'retrying',
+              attempt: attempt + 1,
+              countdownSeconds: 0,
+              sentParts: sentParts,
+            );
+          } else {
+            sentParts++;
+            outgoing = outgoing.copyWith(loraPartsSent: sentParts);
+            await _chatStorage.updateMessage(
+              peerId: targetUserId,
+              message: outgoing,
+            );
+            _emitMessage(outgoing);
+          }
+
+          if (isImageTransfer && (i + 1) % 10 == 0 && i + 1 < parts.length) {
+            outgoing = await _countDownImageTransfer(
+              peerId: targetUserId,
+              message: outgoing,
+              status: 'pausing',
+              attempt: attempt + 1,
+              seconds: ImageAttachmentService.loraBatchDelaySeconds(
+                imageSizeLimitKb,
+              ),
+            );
+            if (imageAck?.isCompleted == true) break;
+          }
+        }
+
+        if (failed || imageAck == null || isClosed) {
+          break;
+        }
+        if (imageAck.isCompleted) {
+          imageAcknowledged = await imageAck.future;
+          break;
+        }
+
+        final int receiptWaitSeconds =
+            ImageAttachmentService.loraBatchDelaySeconds(imageSizeLimitKb) + 15;
+        outgoing = await _countDownImageTransfer(
+          peerId: targetUserId,
+          message: outgoing,
+          status: 'waiting',
+          attempt: attempt + 1,
+          seconds: receiptWaitSeconds,
+        );
+        if (imageAck.isCompleted) {
+          imageAcknowledged = await imageAck.future;
+          if (imageAcknowledged) break;
+        } else if (attempt + 1 == attempts) {
+          _log('No complete-image receipt for $messageId after retry');
+        }
+      }
+    } finally {
+      if (imageAck != null &&
+          identical(_pendingImageAcks[messageId], imageAck)) {
+        _pendingImageAcks.remove(messageId);
+      }
+    }
+
+    if (imageAck != null && !imageAcknowledged) {
+      failed = true;
+      _log('Image $messageId was queued but not confirmed by the receiver');
+    }
+
+    if (failed) {
       outgoing = outgoing.copyWith(
-        loraPartsSent: sentParts,
+        loraSendFailed: true,
+        loraTransferStatus: 'failed',
+        loraRetryCountdownSeconds: 0,
+      );
+      await _chatStorage.updateMessage(peerId: targetUserId, message: outgoing);
+      _emitMessage(outgoing);
+      return false;
+    }
+
+    if (isImageTransfer) {
+      outgoing = outgoing.copyWith(
+        loraTransferStatus: 'delivered',
+        loraRetryCountdownSeconds: 0,
         loraSendFailed: false,
       );
       await _chatStorage.updateMessage(peerId: targetUserId, message: outgoing);
       _emitMessage(outgoing);
     }
 
-    if (failed) {
-      outgoing = outgoing.copyWith(loraSendFailed: true);
-      await _chatStorage.updateMessage(peerId: targetUserId, message: outgoing);
-      _emitMessage(outgoing);
-      return false;
-    }
-
     _log(
       'Queued ${parts.length} LoRa fragments via gateway ${_shortId(gateway!.destinationId)}',
     );
+    return true;
+  }
+
+  Future<bool> _broadcastNearbyImageFragments({
+    required String targetUserId,
+    required String messageBody,
+    required String peerPublicKey,
+    required String messageId,
+    required int timestamp,
+    required bool isResend,
+  }) async {
+    final List<Uint8List> parts = _splitLoraMessage(messageBody);
+    if (parts.isEmpty || parts.length > LoRaCodec.maxLoraFragmentCount) {
+      _log('Nearby image is too large to split into transfer parts');
+      return false;
+    }
+
+    _log('Sending Nearby image $messageId in ${parts.length} parts');
+    ChatMessage outgoing = ChatMessage(
+      messageId: messageId,
+      senderId: _currentUserId,
+      targetId: targetUserId,
+      body: messageBody,
+      timestamp: timestamp,
+      loraPartsTotal: parts.length,
+      loraAttempt: 1,
+      loraTransferStatus: 'sending',
+    );
+    if (isResend) {
+      await _chatStorage.updateMessage(peerId: targetUserId, message: outgoing);
+      _emitMessage(outgoing);
+    } else {
+      await _saveAndEmit(targetUserId, outgoing, isIncoming: false);
+    }
+
+    final Completer<bool> imageAck = Completer<bool>();
+    _pendingImageAcks[messageId] = imageAck;
+    bool confirmed = false;
+    bool failed = false;
+    int sentParts = 0;
+
+    try {
+      for (int attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+          _log(
+            'No Nearby receipt for image $messageId; retrying its parts once',
+          );
+          sentParts = 0;
+          outgoing = await _setImageTransferState(
+            peerId: targetUserId,
+            message: outgoing,
+            status: 'retrying',
+            attempt: attempt + 1,
+            countdownSeconds: 0,
+            sentParts: 0,
+          );
+        }
+
+        for (int i = 0; i < parts.length; i++) {
+          if (imageAck.isCompleted) break;
+
+          final String encryptedBody;
+          try {
+            final String fragmentBody = jsonEncode({
+              '__htf': 1,
+              'm': messageId,
+              'i': i,
+              'n': parts.length,
+              'd': base64Encode(parts[i]),
+            });
+            if (utf8.encode(fragmentBody).length >
+                LoRaCodec.maxLoraPlaintextBytes) {
+              throw StateError('Image fragment exceeds packet capacity');
+            }
+            encryptedBody = await _crypto.encrypt(fragmentBody, peerPublicKey);
+          } catch (e) {
+            _log('Nearby image part ${i + 1} encryption failed: $e');
+            failed = true;
+            break;
+          }
+
+          final String packetId = _generateMessageId();
+          final Map<String, dynamic> packet = {
+            'isLora': false,
+            'messageId': packetId,
+            'senderId': _currentUserId,
+            'targetId': targetUserId,
+            'body': encryptedBody,
+            'hopCount': 0,
+            'ttl': _defaultTtl,
+          };
+          _rememberMessageId(packetId);
+          if (await _forwardPacketAwaited(packet) == 0) {
+            _log('Nearby image part ${i + 1}/${parts.length} was not sent');
+            failed = true;
+            break;
+          }
+
+          sentParts++;
+          outgoing = await _setImageTransferState(
+            peerId: targetUserId,
+            message: outgoing,
+            status: attempt == 0 ? 'sending' : 'retrying',
+            attempt: attempt + 1,
+            countdownSeconds: 0,
+            sentParts: sentParts,
+          );
+        }
+
+        if (failed) {
+          if (attempt == 0) {
+            failed = false;
+            continue;
+          }
+          break;
+        }
+        if (imageAck.isCompleted) {
+          confirmed = await imageAck.future;
+          break;
+        }
+
+        outgoing = await _countDownImageTransfer(
+          peerId: targetUserId,
+          message: outgoing,
+          status: 'waiting',
+          attempt: attempt + 1,
+          seconds: 15,
+        );
+        if (imageAck.isCompleted) {
+          confirmed = await imageAck.future;
+          if (confirmed) break;
+        } else if (attempt == 1) {
+          _log('No Nearby image receipt for $messageId after retry');
+        }
+      }
+    } finally {
+      if (identical(_pendingImageAcks[messageId], imageAck)) {
+        _pendingImageAcks.remove(messageId);
+      }
+    }
+
+    if (!confirmed) {
+      outgoing = outgoing.copyWith(
+        loraSendFailed: true,
+        loraTransferStatus: 'failed',
+        loraRetryCountdownSeconds: 0,
+      );
+      await _chatStorage.updateMessage(peerId: targetUserId, message: outgoing);
+      _emitMessage(outgoing);
+      _log('Nearby image $messageId was not confirmed by the receiver');
+      return false;
+    }
+
+    outgoing = outgoing.copyWith(
+      loraSendFailed: false,
+      loraTransferStatus: 'delivered',
+      loraRetryCountdownSeconds: 0,
+    );
+    await _chatStorage.updateMessage(peerId: targetUserId, message: outgoing);
+    _emitMessage(outgoing);
+
     return true;
   }
 
