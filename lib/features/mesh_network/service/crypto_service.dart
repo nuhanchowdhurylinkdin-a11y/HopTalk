@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -36,7 +37,10 @@ class CryptoService {
     final SimplePublicKey publicKey = await pair.extractPublicKey();
 
     publicKeyBase64 = base64Encode(publicKey.bytes);
-    await _storage.write(key: 'x25519_private', value: base64Encode(privateBytes));
+    await _storage.write(
+      key: 'x25519_private',
+      value: base64Encode(privateBytes),
+    );
     await _storage.write(key: 'x25519_public', value: publicKeyBase64);
     _keyPair = pair;
   }
@@ -64,23 +68,43 @@ class CryptoService {
   }
 
   Future<String> encrypt(String plainText, String peerPublicKeyBase64) async {
-    final key = await _sessionKey(peerPublicKeyBase64);
-    final box = await _aes.encrypt(utf8.encode(plainText), secretKey: key);
-    return base64Encode(box.concatenation());
+    return base64Encode(
+      await encryptBytes(utf8.encode(plainText), peerPublicKeyBase64),
+    );
   }
 
-  Future<String?> decrypt(String cipherBase64, String peerPublicKeyBase64) async {
+  Future<Uint8List> encryptBytes(
+    List<int> plainBytes,
+    String peerPublicKeyBase64,
+  ) async {
+    final key = await _sessionKey(peerPublicKeyBase64);
+    final box = await _aes.encrypt(plainBytes, secretKey: key);
+    return Uint8List.fromList(box.concatenation());
+  }
+
+  Future<String?> decrypt(
+    String cipherBase64,
+    String peerPublicKeyBase64,
+  ) async {
     try {
-      final key = await _sessionKey(peerPublicKeyBase64);
-      final box = SecretBox.fromConcatenation(
-        base64Decode(cipherBase64),
-        nonceLength: 12,
-        macLength: 16,
+      return utf8.decode(
+        await decryptBytes(base64Decode(cipherBase64), peerPublicKeyBase64),
       );
-      final clear = await _aes.decrypt(box, secretKey: key);
-      return utf8.decode(clear);
     } catch (e) {
       return null;
     }
+  }
+
+  Future<Uint8List> decryptBytes(
+    List<int> cipherBytes,
+    String peerPublicKeyBase64,
+  ) async {
+    final key = await _sessionKey(peerPublicKeyBase64);
+    final box = SecretBox.fromConcatenation(
+      cipherBytes,
+      nonceLength: 12,
+      macLength: 16,
+    );
+    return Uint8List.fromList(await _aes.decrypt(box, secretKey: key));
   }
 }

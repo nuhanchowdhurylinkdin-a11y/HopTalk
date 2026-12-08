@@ -28,6 +28,7 @@
 
     <!-- Camera Permission for QR scanning -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:label="HopTalk"

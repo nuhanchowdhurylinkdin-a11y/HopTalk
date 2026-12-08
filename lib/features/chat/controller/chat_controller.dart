@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 import 'package:hop_talk/features/chat/models/chat_message.dart';
 import 'package:hop_talk/features/chat/service/chat_storage_service.dart';
 import 'package:hop_talk/features/chat/service/image_attachment_service.dart';
+import 'package:hop_talk/features/chat/service/voice_attachment_service.dart';
 import 'package:hop_talk/features/mesh_network/controller/mesh_network_controller.dart';
 
 class ChatController extends GetxController {
@@ -209,6 +210,40 @@ class ChatController extends GetxController {
     }
   }
 
+  Future<bool> sendVoice(
+    Uint8List bytes, {
+    required int durationMs,
+    required int bitrateKbps,
+  }) async {
+    if (_isSending ||
+        !canSendMessage ||
+        bytes.isEmpty ||
+        bytes.length > VoiceAttachmentService.maxAudioBytes ||
+        durationMs < 1 ||
+        durationMs > VoiceAttachmentService.maxDurationMs ||
+        !VoiceAttachmentService.isValidBitrate(bitrateKbps)) {
+      return false;
+    }
+
+    _isSending = true;
+    try {
+      return await _mesh.broadcastMessage(
+        peerId,
+        VoiceAttachmentService.encodeMessage(
+          bytes,
+          durationMs: durationMs,
+          bitrateKbps: bitrateKbps,
+        ),
+        false,
+        isVoiceTransfer: true,
+        voiceDurationMs: durationMs,
+        voiceBitrateKbps: bitrateKbps,
+      );
+    } finally {
+      _isSending = false;
+    }
+  }
+
   Future<bool> resendLoraMessage(ChatMessage message) async {
     if (!isMine(message) ||
         message.loraPartsTotal == 0 ||
@@ -220,16 +255,20 @@ class ChatController extends GetxController {
     _isSending = true;
     try {
       final bool isImage = ImageAttachmentService.isImageMessage(message.body);
+      final bool isVoice = VoiceAttachmentService.isVoiceMessage(message.body);
       return await _mesh.broadcastMessage(
         peerId,
         message.body,
-        !isImage,
+        !isImage && !isVoice,
         existingMessageId: message.messageId,
         existingTimestamp: message.timestamp,
         isImageTransfer: isImage,
         imageSizeLimitKb: ImageAttachmentService.messageSizeLimitKb(
           message.body,
         ),
+        isVoiceTransfer: isVoice,
+        voiceDurationMs: VoiceAttachmentService.durationMs(message.body),
+        voiceBitrateKbps: VoiceAttachmentService.bitrateKbps(message.body),
       );
     } finally {
       _isSending = false;

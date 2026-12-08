@@ -1,6 +1,11 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
 import 'package:get/get.dart';
 import 'package:hop_talk/core/services/storage_service.dart';
 import 'package:hop_talk/core/utils/constants/colors.dart';
@@ -8,6 +13,7 @@ import 'package:hop_talk/core/utils/helpers/app_helpers.dart';
 import 'package:hop_talk/features/chat/controller/chat_controller.dart';
 import 'package:hop_talk/features/chat/models/chat_message.dart';
 import 'package:hop_talk/features/chat/service/image_attachment_service.dart';
+import 'package:hop_talk/features/chat/service/voice_attachment_service.dart';
 import 'package:hop_talk/features/home/views/widgets/build_profile_image.dart';
 import 'package:hop_talk/features/mesh_network/controller/mesh_network_controller.dart';
 import 'package:hop_talk/features/notifications/notification_settings_service.dart';
@@ -36,7 +42,14 @@ class _ChatScreenState extends State<ChatScreen> {
   late final ChatController controller;
   final TextEditingController _textController = TextEditingController();
   final ImagePicker _imagePicker = ImagePicker();
+  final AudioRecorder _audioRecorder = AudioRecorder();
   bool _preparingImage = false;
+  bool _isRecordingVoice = false;
+  bool _sendingVoice = false;
+  int _voiceElapsedMs = 0;
+  int _activeVoiceBitrateKbps = StorageService.defaultVoiceNoteBitrateKbps;
+  DateTime? _voiceRecordingStartedAt;
+  Timer? _voiceTimer;
 
   @override
   void initState() {
@@ -49,9 +62,189 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _voiceTimer?.cancel();
+    _audioRecorder.dispose();
     _textController.dispose();
     Get.delete<ChatController>(tag: widget.peerId);
     super.dispose();
+  }
+
+  Future<void> _startVoiceRecording() async {
+    if (_isRecordingVoice || _sendingVoice || !controller.canSendMessage) {
+      return;
+    }
+    final int? bitrateKbps = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Voice note quality'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: VoiceAttachmentService.bitratesKbps.map((int bitrate) {
+            final int approximateKb = (bitrate * 10 + 7) ~/ 8;
+            final bool selected =
+                bitrate == StorageService.voiceNoteBitrateKbps;
+            return ListTile(
+              leading: Icon(
+                selected
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_unchecked,
+              ),
+              title: Text('$bitrate kbps'),
+              subtitle: Text('About $approximateKb KB for 10 seconds'),
+              onTap: () => Navigator.pop(context, bitrate),
+            );
+          }).toList(),
+        ),
+      ),
+    );
+    if (bitrateKbps == null || !mounted) return;
+    await StorageService.setVoiceNoteBitrateKbps(bitrateKbps);
+    if (!await _audioRecorder.hasPermission()) {
+      if (mounted) {
+        AppHelpers.showErrorSnackbar(
+          title: 'Microphone permission needed',
+          message:
+              'Allow HopTalk to use the microphone to record a voice note.',
+        );
+      }
+      return;
+    }
+    try {
+      final Directory temp = await getTemporaryDirectory();
+      final String recordingPath =
+          '${temp.path}/hoptalk_voice_${DateTime.now().microsecondsSinceEpoch}.m4a';
+      await _audioRecorder.start(
+        RecordConfig(
+          encoder: AudioEncoder.aacLc,
+          bitRate: bitrateKbps * 1000,
+          sampleRate: 16000,
+          numChannels: 1,
+          autoGain: true,
+          echoCancel: true,
+          noiseSuppress: true,
+        ),
+        path: recordingPath,
+      );
+      _activeVoiceBitrateKbps = bitrateKbps;
+      _voiceRecordingStartedAt = DateTime.now();
+      setState(() {
+        _isRecordingVoice = true;
+        _voiceElapsedMs = 0;
+      });
+      _voiceTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+        final DateTime? started = _voiceRecordingStartedAt;
+        if (started == null || !mounted) return;
+        final int elapsed = DateTime.now().difference(started).inMilliseconds;
+        if (elapsed >= VoiceAttachmentService.maxDurationMs) {
+          setState(
+            () => _voiceElapsedMs = VoiceAttachmentService.maxDurationMs,
+          );
+          _stopVoiceRecording();
+        } else {
+          setState(() => _voiceElapsedMs = elapsed);
+        }
+      });
+    } catch (error) {
+      if (mounted) {
+        AppHelpers.showErrorSnackbar(
+          title: 'Could not start recording',
+          message: error.toString(),
+        );
+      }
+    }
+  }
+
+  Future<void> _cancelVoiceRecording() async {
+    _voiceTimer?.cancel();
+    _voiceTimer = null;
+    await _audioRecorder.cancel();
+    if (mounted) {
+      setState(() {
+        _isRecordingVoice = false;
+        _voiceElapsedMs = 0;
+      });
+    }
+  }
+
+  Future<void> _stopVoiceRecording() async {
+    if (!_isRecordingVoice) return;
+    _voiceTimer?.cancel();
+    _voiceTimer = null;
+    final String? path = await _audioRecorder.stop();
+    final DateTime started = _voiceRecordingStartedAt ?? DateTime.now();
+    final int durationMs = DateTime.now()
+        .difference(started)
+        .inMilliseconds
+        .clamp(1, VoiceAttachmentService.maxDurationMs);
+    _voiceRecordingStartedAt = null;
+    if (mounted) setState(() => _isRecordingVoice = false);
+    if (path == null) return;
+    try {
+      final Uint8List bytes = await File(path).readAsBytes();
+      if (bytes.isEmpty ||
+          bytes.length > VoiceAttachmentService.maxAudioBytes) {
+        throw StateError(
+          'This recording is too large to send. Choose a lower bitrate and try again.',
+        );
+      }
+      final String body = VoiceAttachmentService.encodeMessage(
+        bytes,
+        durationMs: durationMs,
+        bitrateKbps: _activeVoiceBitrateKbps,
+      );
+      if (!mounted) return;
+      final bool? shouldSend = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Send voice note?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _VoiceMessagePlayer(body: body),
+              const SizedBox(height: 8),
+              Text(
+                '${(durationMs / 1000).toStringAsFixed(1)} sec · ${_formatBytes(bytes.length)} · $_activeVoiceBitrateKbps kbps',
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Discard'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Send'),
+            ),
+          ],
+        ),
+      );
+      if (shouldSend != true) return;
+      setState(() => _sendingVoice = true);
+      final bool sent = await controller.sendVoice(
+        bytes,
+        durationMs: durationMs,
+        bitrateKbps: _activeVoiceBitrateKbps,
+      );
+      if (!sent && mounted) {
+        AppHelpers.showErrorSnackbar(
+          title: 'Voice note not delivered',
+          message: 'The other phone did not confirm the voice note. Check the connection and try again.',
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        AppHelpers.showErrorSnackbar(
+          title: 'Could not prepare voice note',
+          message: error.toString(),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sendingVoice = false);
+      try {
+        await File(path).delete();
+      } catch (_) {}
+    }
   }
 
   Future<void> _send() async {
@@ -219,7 +412,7 @@ class _ChatScreenState extends State<ChatScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Resend message?'),
-        content: const Text('Send this LoRa message again?'),
+        content: const Text('Send this message or attachment again?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -356,6 +549,9 @@ class _ChatScreenState extends State<ChatScreen> {
                   final bool isImage = ImageAttachmentService.isImageMessage(
                     message.body,
                   );
+                  final bool isVoice = VoiceAttachmentService.isVoiceMessage(
+                    message.body,
+                  );
 
                   return Align(
                     key: ValueKey(message.messageId),
@@ -364,11 +560,17 @@ class _ChatScreenState extends State<ChatScreen> {
                         : Alignment.centerLeft,
                     child: InkWell(
                       borderRadius: BorderRadius.circular(14),
-                      onTap: !isImage && isMine && message.loraPartsTotal > 0
+                      onTap:
+                          !isImage &&
+                              !isVoice &&
+                              isMine &&
+                              message.loraPartsTotal > 0
                           ? () => _confirmResend(message)
                           : null,
                       onLongPress:
-                          isImage && isMine && message.loraPartsTotal > 0
+                          (isImage || isVoice) &&
+                              isMine &&
+                              message.loraPartsTotal > 0
                           ? () => _confirmResend(message)
                           : null,
                       child: Container(
@@ -412,6 +614,8 @@ class _ChatScreenState extends State<ChatScreen> {
                                 width: MediaQuery.of(context).size.width * 0.58,
                                 onTap: _showImage,
                               )
+                            else if (isVoice)
+                              _VoiceMessagePlayer(body: message.body)
                             else
                               Text(
                                 message.body,
@@ -547,6 +751,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _messageComposer({Key? key}) {
+    if (_isRecordingVoice) return _voiceRecordingPanel(key: key);
     return Padding(
       key: key,
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
@@ -565,6 +770,20 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                   )
                 : const Icon(Icons.image_outlined),
+            color: AppColors.neutral,
+          ),
+          IconButton(
+            tooltip: _sendingVoice ? 'Sending voice note' : 'Record voice note',
+            onPressed: _preparingImage || _sendingVoice
+                ? null
+                : _startVoiceRecording,
+            icon: _sendingVoice
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.mic_none_rounded),
             color: AppColors.neutral,
           ),
           Expanded(
@@ -622,6 +841,50 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Widget _voiceRecordingPanel({Key? key}) {
+    final int seconds = _voiceElapsedMs ~/ 1000;
+    final int tenths = (_voiceElapsedMs % 1000) ~/ 100;
+    return SafeArea(
+      key: key,
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: .08),
+              blurRadius: 8,
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.fiber_manual_record, color: Colors.red, size: 16),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Recording 00:${seconds.toString().padLeft(2, '0')}.$tenths / 00:10',
+              ),
+            ),
+            IconButton(
+              tooltip: 'Discard recording',
+              onPressed: _cancelVoiceRecording,
+              icon: const Icon(Icons.delete_outline),
+            ),
+            IconButton(
+              tooltip: 'Stop and preview',
+              onPressed: _stopVoiceRecording,
+              style: IconButton.styleFrom(backgroundColor: AppColors.primary),
+              icon: const Icon(Icons.stop_rounded, color: AppColors.neutral),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _connectionStatus(String status, {Key? key}) {
     return Container(
       key: key,
@@ -667,6 +930,137 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _VoiceMessagePlayer extends StatefulWidget {
+  const _VoiceMessagePlayer({required this.body});
+
+  final String body;
+
+  @override
+  State<_VoiceMessagePlayer> createState() => _VoiceMessagePlayerState();
+}
+
+class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
+  AudioPlayer? _player;
+  File? _file;
+  bool _ready = false;
+  bool _loading = false;
+  String? _error;
+
+  Future<bool> _prepare() async {
+    try {
+      final Uint8List? bytes = VoiceAttachmentService.decodeMessage(
+        widget.body,
+      );
+      if (bytes == null) throw StateError('Voice note data is invalid');
+      final Directory temp = await getTemporaryDirectory();
+      final File file = File(
+        '${temp.path}/hoptalk_play_${DateTime.now().microsecondsSinceEpoch}.m4a',
+      );
+      await file.writeAsBytes(bytes, flush: true);
+      final AudioPlayer player = AudioPlayer();
+      _player = player;
+      await player.setFilePath(file.path);
+      if (!mounted) {
+        await player.dispose();
+        await file.delete();
+        return false;
+      }
+      setState(() {
+        _file = file;
+        _ready = true;
+      });
+      return true;
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+      return false;
+    }
+  }
+
+  Future<void> _togglePlay() async {
+    AudioPlayer? player = _player;
+    if (!_ready) {
+      if (_loading) return;
+      setState(() => _loading = true);
+      final bool ready = await _prepare();
+      if (mounted) setState(() => _loading = false);
+      if (!ready || !mounted) return;
+      player = _player;
+    }
+    if (player == null) return;
+    if (player.playing) {
+      await player.pause();
+    } else {
+      if (player.processingState == ProcessingState.completed) {
+        await player.seek(Duration.zero);
+      }
+      await player.play();
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(() async {
+      await _player?.dispose();
+      final File? file = _file;
+      if (file != null) {
+        try {
+          await file.delete();
+        } catch (_) {}
+      }
+    }());
+    super.dispose();
+  }
+
+  String _format(Duration duration) {
+    final String seconds = (duration.inSeconds % 60).toString().padLeft(2, '0');
+    return '${duration.inMinutes}:$seconds';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Duration total = Duration(
+      milliseconds: VoiceAttachmentService.durationMs(widget.body),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          visualDensity: VisualDensity.compact,
+          onPressed: _loading ? null : _togglePlay,
+          icon: _error != null
+              ? const Icon(Icons.error_outline)
+              : _loading
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : _ready
+              ? StreamBuilder<PlayerState>(
+                  stream: _player!.playerStateStream,
+                  builder: (context, snapshot) => Icon(
+                    snapshot.data?.playing == true
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                  ),
+                )
+              : const Icon(Icons.play_arrow_rounded),
+        ),
+        const Icon(Icons.graphic_eq_rounded, size: 20),
+        const SizedBox(width: 8),
+        StreamBuilder<Duration>(
+          stream:
+              _player?.positionStream ?? Stream<Duration>.value(Duration.zero),
+          builder: (context, snapshot) => Text(
+            '${_format(snapshot.data ?? Duration.zero)} / ${_format(total)}',
+            style: const TextStyle(fontSize: 13),
+          ),
+        ),
+      ],
     );
   }
 }
