@@ -1,10 +1,11 @@
 # HopTalk
 
-HopTalk is an Android-first, offline messaging app. Nearby phones find each other with Google Nearby Connections and relay encrypted messages for one another. An optional ESP32 LoRa gateway can carry encrypted packets beyond the reach of the phone-to-phone network. There is no cloud messaging backend and no account system.
+HopTalk is an Android-first, offline messaging app for text, photos, and short voice notes. Nearby phones find each other with Google Nearby Connections and relay encrypted messages for one another. An optional ESP32 LoRa gateway can carry encrypted packets beyond the reach of the phone-to-phone network. HopTalk also provides Android background messaging notifications and quick replies. There is no cloud messaging backend and no account system. The main features are in place; current work is focused on reliability and compatibility fixes.
 
 ## Contents
 
 - [For app users](#for-app-users)
+- [Chat, photos, and voice notes](#chat-photos-and-voice-notes)
 - [Flash ESP32 firmware](#flash-esp32-firmware)
 - [How HopTalk works](#how-hoptalk-works)
 - [ESP32 and LoRa integration](#esp32-and-lora-integration)
@@ -40,8 +41,28 @@ You need Flutter with the Dart SDK version allowed by `pubspec.yaml` (`^3.13.1`)
 
 1. Launch HopTalk on both Android phones and complete setup on each one.
 2. From Home, open the QR contact screen. Each person scans the other person's HopTalk QR and confirms the contact. Both sides should add each other. This exchange shares the public encryption key used for messages.
-3. Keep both apps open with nearby permissions enabled. HopTalk advertises and discovers peers and attempts to connect automatically; the nearby screen also provides connection controls (connect, block, unblock) and a "Restart Scanning" button.
+3. Keep both apps open with nearby permissions enabled. HopTalk advertises and discovers peers and attempts to connect automatically; the nearby screen also provides connection controls (connect, block, unblock) and a "Restart Scanning" button. During discovery or key exchange, the chat explains that it is connecting and keeps sending disabled until a route and contact key are ready.
 4. Open the contact's chat and send a message. Message history is stored on the device.
+
+### Chat, photos, and voice notes
+
+Text messages can be up to 1,000 characters in the chat box. When a message needs to travel over LoRa, HopTalk splits it into small encrypted parts and puts them back together on the receiving phone. The other person sees one complete message, not the individual parts. The chat shows how many parts have been queued by the phone or gateway. For ordinary text, that count is not a receipt from the other phone, so it does not prove that every radio packet arrived.
+
+To send a photo, tap the photo button, choose a maximum size, and check the compressed preview before sending. Common limits are 2, 4, 6, 8, 10, 15, and 20 KB; a custom limit from 1 to 20 KB is also available. HopTalk remembers the last selection and starts with it next time. The chosen KB limit controls compression; HopTalk picks the image dimensions and JPEG quality to meet it. The result may have lower resolution or visible quality loss. On LoRa, the app sends the photo in batches, pauses between batches, and shows its progress. The recipient sees it after all the parts arrive; the sender retries the transfer once if no complete-photo receipt comes back.
+
+To record a voice note, tap the microphone, choose 8, 12, 16, or 20 kbps, then stop at any time before the 10-second limit. The selected bitrate is remembered for the next recording. The preview lets you listen, discard, or send. A ten-second recording is roughly 10 to 25 KB before a little file-container overhead, depending on the bitrate. LoRa sends it as encrypted parts; the other person sees and plays the note after the full recording has arrived. The sender retries once if the receiver does not confirm the completed note.
+
+Photo and voice transfer need a recent HopTalk build on both phones. If a transfer is incomplete, it is not shown as a finished attachment. LoRa is slow and can lose packets, so larger photos and higher-bitrate voice notes can take several minutes.
+
+### Background messages and notifications
+
+On Android, HopTalk can run a foreground service while in the background to help keep its Nearby connection and optional LoRa gateway available. Android shows an ongoing HopTalk notification while this service is active. Incoming messages received over Nearby or LoRa can create local notifications. Tapping one opens that contact's chat; the notification also supports a quick reply.
+
+Notification settings let you pause notifications for the whole app, mute a contact, and choose a sound for the app or an individual contact. Background operation still depends on Android's battery policy, permissions, radio state, and the phone staying powered on. Force-stopping HopTalk stops its background work.
+
+### First-time help and active contacts
+
+The guided tour points out the main screens and how to start a conversation. On Home, nearby active users appear in their own row above the conversation list; messages stay with their conversations below.
 
 ### Use the optional LoRa gateway
 
@@ -56,9 +77,9 @@ The firmware project is maintained separately in the [HopTalk ESP32 repository](
 - Nearby messaging uses local phone-to-phone connections and does not need internet access.
 - Contact QR exchange is needed so the app knows and can verify a peer's public encryption key before sending messages.
 - Chat history and profile/setup data are stored locally. Chat records use an encrypted Hive store with its key held in platform secure storage.
-- LoRa has a much smaller payload than nearby messaging. The current packet format allows up to 147 UTF-8 bytes of message text before encryption and packet headers; longer messages may not fit over LoRa. Characters outside basic Latin take more than one byte (a Bengali character takes three), so fewer characters fit.
-- LoRa gives no delivery guarantee. A message can be lost, and the app does not retry it.
-- BLE and location permissions are required for discovery. Android may also ask for Nearby Wi-Fi permission, depending on the Android version.
+- A LoRa radio frame is at most 200 bytes. The 147-byte plaintext allowance is a per-frame ceiling; HopTalk splits longer text and attachments into smaller parts. This does not make LoRa fast or guarantee delivery.
+- Nearby discovery needs Bluetooth and Location services enabled, plus the permissions requested by Android. HopTalk checks Bluetooth, Wi-Fi, and Location while the mesh is running and warns if one is switched off. Wi-Fi is recommended but optional.
+- Background operation is best effort. Android, device-maker battery controls, missing permissions, disabled radios, or force-stopping the app can interrupt it.
 
 ## Flash ESP32 firmware
 
@@ -160,6 +181,8 @@ flowchart LR
     C --> Store["SharedPreferences and Hive"]
     C --> Crypto["X25519 and AES-GCM"]
     C --> Nearby["Nearby Connections"]
+    C --> Notify["Android foreground service and local notifications"]
+    C --> Media["Photo compression and voice recording / playback"]
     C --> BLE["ESP32 BLE service"]
     BLE --> Codec["LoRa packet codec"]
     Codec --> Radio["ESP32 and LoRa radio"]
@@ -178,6 +201,10 @@ flowchart LR
 | `lib/features/setup/` | User profile, avatar/image selection, and generated local user ID. |
 | `lib/features/home/` | Chat and LoRa tabs, conversation list, profile entry, and mesh status. |
 | `lib/features/chat/` | Chat UI/controller, paged message history, seen receipts, and encrypted local chat storage. |
+| `lib/features/chat/service/image_attachment_service.dart` | Photo resizing, JPEG compression, attachment encoding, and LoRa batch pacing. |
+| `lib/features/chat/service/voice_attachment_service.dart` | Voice-note metadata, bitrate choices, and compact binary fragments. |
+| `lib/features/notifications/` | Notification preferences, app-wide pause, contact mute/sound choices, and native Android notification events. |
+| `lib/features/guided_tour/` | First-use walkthrough and anchors for the app's main controls. |
 | `lib/features/qr/` | Creating/scanning contact QR codes and confirming a peer's public key fingerprint. |
 | `lib/features/mesh_network/controller/` | `MeshNetworkController` plus part files: `permissions_extension.dart`, `connections_extension.dart`, `messaging_extension.dart`, `routing_extension.dart`, `contacts_extension.dart`, `esp32_extension.dart`. |
 | `lib/features/mesh_network/controller/scanner_controller.dart` | Nearby-device screen state and scanning controls. |
@@ -304,22 +331,26 @@ flowchart TD
 
 1. `broadcastMessage` needs the contact's public key. Without it the send fails.
 2. In debug builds, the chat screen has a "Force LoRa" toggle that sends over LoRa even when a mesh route exists.
-3. The text is encrypted (see below) and wrapped in the JSON packet. The outgoing message is stored locally only after the packet was handed to a transport.
-4. When the gateway is another phone, that phone receives the packet, sees `isLora` and `gw` equal to its own ID, and passes it to its ESP32. If its ESP32 is not connected, the packet is dropped.
+3. Text and each attachment fragment are encrypted for the recipient. On the phone mesh they travel inside the JSON packet; over LoRa the encrypted bytes are put in the binary frame. Large text is split automatically. Photos and voice notes use attachment fragments over LoRa; Nearby can send a small photo in one packet and splits larger photos and voice notes into packets.
+4. The outgoing message is stored locally as one conversation item. Fragment progress is updated while parts are queued. For photos and voice notes, HopTalk waits for a receipt that the recipient has assembled the complete attachment; it retries the full transfer once if that receipt does not arrive.
+5. When the gateway is another phone, that phone receives the packet, sees `isLora` and `gw` equal to its own ID, and passes it to its ESP32. If its ESP32 is not connected, the packet is dropped.
 
 ### Receiving a message
 
 1. A packet arrives over Nearby (or is rebuilt from a LoRa frame). Packets from blocked users are dropped, and a message ID already seen is dropped.
 2. If the target is not this phone, the packet is passed to the ESP32 (when this phone is the chosen gateway) or relayed to the mesh.
 3. If the target is this phone, the sender's public key is looked up. If it is not known yet, up to 20 packets per sender are kept in memory and retried when that sender's profile or QR contact arrives.
-4. The body is decrypted. A failure is logged and the packet is dropped.
-5. The message is saved to the conversation store with the receive time, then published on a stream so an open chat updates immediately.
+4. The body is decrypted. A failure is logged and the packet is dropped. Text and attachments split over multiple packets are assembled in memory; incomplete attachments expire after ten minutes of inactivity.
+5. Only the completed text or attachment is saved to the conversation store, then published on a stream so an open chat updates immediately. Photo and voice receipts are sent after successful assembly.
+
+Each fragment carries the same logical message ID plus its part index and total count. A transport packet also has its own packet ID for duplicate suppression. The receiver can assemble parts that arrive out of order, ignores duplicate copies of a part, and drops an incomplete assembly after ten minutes without a new part. Fragment content stays encrypted end to end; the ESP32 forwards the outer frame without interpreting it.
 
 ### Delivery receipts
 
 A `SEEN` packet is a normal packet whose encrypted body is a JSON list of message IDs.
 
-- The chat controller sends receipts when a chat is open and unread incoming messages exist (on loading the chat and when a live message arrives). Messages are acknowledged in batches of up to 100 IDs over Nearby.
+- The chat controller sends read receipts when a chat is open and unread incoming messages exist (on loading the chat and when a live message arrives). Messages are acknowledged in batches of up to 100 IDs over Nearby.
+- A separate completion receipt is sent once the receiver has assembled a full photo or voice note. This is what lets the sender mark a media transfer delivered and decide whether to retry.
 - When the recipient is not reachable through the mesh but a gateway is, the receipt is sent over LoRa as frame type `0x02`. Over LoRa only the newest 5 IDs are included, to save airtime. Older IDs from the same batch are still marked as acknowledged locally and will not be sent again.
 - On the sender's side, matching outgoing messages are marked as seen and the chat shows a double check mark. One check mark means sent.
 
@@ -341,9 +372,12 @@ A `SEEN` packet is a normal packet whose encrypted body is a JSON list of messag
 | Chat encryption key | `flutter_secure_storage` (`hive_chat_key`) | 32 random bytes, Base64 URL encoded. Used as the Hive AES cipher key. |
 | Conversation list | Hive box `conversationsBox` (encrypted) | One record per peer: name, avatar, image, last message preview (up to 80 characters), last time, unread count, last-message seen flag, and for QR contacts the pinned `publicKey` and `qr` flag. |
 | Messages | One encrypted Hive `LazyBox<ChatMessage>` per peer (`chat_<peer ID>`) | Messages are stored as plaintext inside the encrypted box. |
+| Photos and voice notes | Encoded attachment in the message body inside the encrypted Hive box | The chat stores the completed compressed JPEG or M4A recording as one item; individual fragments are temporary in-memory state. |
+| Photo and voice selections | Flutter `SharedPreferences` | Remembers the last photo-size target and voice bitrate. |
+| Notification preferences | Android notification preferences | App pause, per-contact mute, and sound choices. |
 | Routing table, mesh-learned profiles, pending undecryptable packets, duplicate cache, block list | Memory only | Rebuilt or lost after a restart. |
 
-`ChatMessage` (Hive type 1) holds `messageId`, `senderId`, `targetId`, `body`, `timestamp`, `hopCount`, and `seen`. History is loaded in pages of 30 (newest first) and trimmed to the newest 2,000 messages per conversation. If a Hive box cannot be opened, for example because its key was lost, `ChatStorageService` deletes and recreates it, so that history is lost.
+`ChatMessage` (Hive type 1) holds message identity and content, seen state, and transfer progress. History is loaded in pages of 30 (newest first) and trimmed to the newest 2,000 messages per conversation. If a Hive box cannot be opened, for example because its key was lost, `ChatStorageService` deletes and recreates it, so that history is lost.
 
 The firmware flasher stores nothing: it reads the bundled asset, writes it to the board, and keeps its log only in memory while the screen is open.
 
@@ -413,7 +447,7 @@ While a snapshot is in progress the board reads every write that is not a LoRa f
 | 17 to 24 | Receiver ID prefix (first 8 bytes of the user ID) |
 | 25 to end | AES-GCM output: nonce (12) + ciphertext + tag (16) |
 
-The total size is limited to 200 bytes, which leaves 147 bytes for message text. `LoRaCodec` converts between this frame and the mesh JSON packet. Fields that only matter on the phone mesh (`ttl`, `hopCount`, `gw`, `isLora`) are not sent over the air. The frame type comes from the packet `type`: `SEEN` becomes `0x02`, everything else `0x01`.
+The total size is limited to 200 bytes. After the 25-byte frame header and 28-byte AES-GCM overhead, at most 147 bytes remain for decrypted content in one frame. HopTalk uses smaller chunks so it can include fragment metadata: text fragments carry up to 64 bytes, and voice-note fragments carry up to 128 audio bytes. Photo fragments use the existing JSON fragment envelope and carry less data per frame. `LoRaCodec` converts between this frame and the mesh JSON packet. Fields that only matter on the phone mesh (`ttl`, `hopCount`, `gw`, `isLora`) are not sent over the air. The frame type comes from the packet `type`: `SEEN` becomes `0x02`, everything else `0x01`.
 
 ```mermaid
 sequenceDiagram
@@ -444,7 +478,10 @@ sequenceDiagram
 | --- | --- |
 | Nearby packet size | 32 KB |
 | Chat input length | 1,000 characters |
-| LoRa frame size | 200 bytes (25 header + 28 encryption overhead + up to 147 text bytes) |
+| LoRa frame size | 200 bytes total; up to 147 decrypted bytes per frame before attachment-fragment metadata |
+| LoRa text fragment | 64 UTF-8 bytes |
+| Photo attachment | Up to 20 KB; selectable 1–20 KB compressed JPEG |
+| Voice note | Up to 10 seconds and 30 KB; 8, 12, 16, or 20 kbps |
 | Display name | 30 characters (40 bytes in the advertised endpoint name) |
 | Profile thumbnail | 12,000 Base64 characters |
 | Hop limit and message TTL | 16 |
@@ -458,9 +495,12 @@ sequenceDiagram
 
 Known limitations:
 
-- The mesh and the USB flasher run on Android only.
-- There is no delivery guarantee and no retransmission. LoRa radios are half-duplex and cannot hear while sending, so frames can be lost. A lost receipt looks the same as a lost message. A board also drops new packets, including packets for its own phone, while its 100-entry duplicate cache is full (entries expire after 2 minutes).
-- Receipts over LoRa are only sent when the recipient opens the chat, and only for the newest 5 messages per receipt.
+- The Nearby mesh and USB flasher run on Android. Audio recording and playback use platform plugins; the full offline mesh path is Android-first.
+- LoRa has no delivery guarantee. Radios are half-duplex and frames can be lost. Text parts are queued to the gateway without a whole-message delivery receipt. Photo and voice transfers get a completion receipt and retry once, but a missing packet or missing receipt can still leave the transfer incomplete. A board also drops new packets, including packets for its own phone, while its 100-entry duplicate cache is full (entries expire after 2 minutes).
+- Read receipts over LoRa are only sent when the recipient opens the chat, and only for the newest 5 messages per receipt. Attachment-completion receipts are separate from read receipts.
+- Android background execution is not guaranteed. Battery optimization, vendor power management, a force stop, or disabled permissions and radios can interrupt reception.
+- Photo compression is lossy JPEG; choosing a smaller size can reduce detail. The size displayed in the chooser is a maximum target, not a promise that every source photo can be compressed successfully to that size.
+- The voice recorder limits the recording to 10 seconds and rejects encoded files above 30 KB. The bitrate size estimate is approximate because the audio container adds a little overhead.
 - Static key pairs mean there is no forward secrecy. Packet headers are not bound to the ciphertext (no associated data), and replay protection is limited to the duplicate cache.
 - Routing updates and mesh profiles are not authenticated. A connected peer can advertise false routes. Only QR-confirmed keys are pinned across restarts.
 - Over LoRa, message IDs and sender and receiver ID prefixes are visible to anyone in radio range.
