@@ -1,12 +1,14 @@
 # Contributing to HopTalk
 
-Thanks for taking time to improve HopTalk. This project includes Flutter app code, a BLE/LoRa protocol that is also implemented by a separate ESP32 firmware project, and a tool that flashes a bundled copy of that firmware to a board over USB. Keep changes focused, explain compatibility effects, and never commit private keys or account credentials.
+Thanks for taking time to improve HopTalk. The app now covers Nearby chat, LoRa text and attachment transfers, Android background notifications, and USB flashing for its companion ESP32 firmware. Most new work is expected to focus on reliability, compatibility, and smaller fixes. Keep changes focused, explain compatibility effects, and never commit private keys or account credentials.
 
 ## Contents
 
 - [Before you start](#before-you-start)
 - [App architecture](#app-architecture)
 - [Working with the mesh controller](#working-with-the-mesh-controller)
+- [Working on chat messages and media](#working-on-chat-messages-and-media)
+- [Background service and notifications](#background-service-and-notifications)
 - [Cross-project protocol compatibility](#cross-project-protocol-compatibility)
 - [Firmware flasher and the bundled image](#firmware-flasher-and-the-bundled-image)
 - [Security-sensitive areas](#security-sensitive-areas)
@@ -31,6 +33,8 @@ Thanks for taking time to improve HopTalk. This project includes Flutter app cod
 - GetX bindings and routes live in `lib/core/utils/bindings/` and `lib/routes/`.
 - `MeshNetworkController` owns shared mesh state and lives for the whole app session (it is registered as permanent). Keep long-running mesh work there, not in screen widgets or per-screen controllers.
 - `ChatStorageService` owns paged local conversation storage. `CryptoService` handles peer encryption, `Esp32BleService` handles BLE transport, `LoRaCodec` owns binary packet encoding and decoding, and `EspFlasher` owns USB flashing.
+- `ImageAttachmentService` and `VoiceAttachmentService` prepare and identify chat media. Recording and playback happen in the chat screen; transfer, reassembly, and completion receipts are handled by `MeshNetworkController`.
+- `NotificationSettingsService` bridges Flutter preferences and events to Android's native notification code. `MeshForegroundService` keeps an Android foreground connection active while the app is in the background.
 - Keep persistence changes consistent with Hive models and generated adapters (see [Storage and data models](#storage-and-data-models)).
 
 ## Working with the mesh controller
@@ -57,6 +61,25 @@ Rules to follow when editing these files:
 - Never block the UI isolate. Long work belongs in `async` methods, and fire-and-forget calls should use `unawaited` and handle their own errors.
 - Treat every packet received from a peer as untrusted: check types, lengths, and formats before using a value, and never let one bad packet stop the processing of others.
 - Log through `_log` (debug builds only). Do not log keys, message text, or full user IDs unless it is needed to fix a specific problem and is removed afterwards.
+
+## Working on chat messages and media
+
+- The chat box accepts up to 1,000 characters. Nearby can carry a message in one packet; when a message goes over LoRa, `messaging_extension.dart` divides it into fragments. Keep the 200-byte radio frame limit in `LoRaCodec` and the companion firmware in mind.
+- Photo compression and its user-selected 1–20 KB target live in `image_attachment_service.dart`. It uses lossy JPEG resizing and offers a preview before sending. LoRa photo sending is batched to give the radio and ESP32 queue time between groups.
+- Voice-note bitrate choices, duration metadata, attachment encoding, and compact binary fragment headers live in `voice_attachment_service.dart`. Voice clips are capped at 10 seconds and 30 KB. The current header allows up to 128 audio bytes per encrypted LoRa fragment while staying within the firmware's 200-byte frame limit.
+- Both media formats are stored as one completed chat item. Keep incomplete fragments in the bounded, expiring assembly state; never display or persist a partial photo or recording as a finished message.
+- Media send progress counts parts accepted by the local transport or gateway. A whole-media completion receipt is separate from the ordinary read receipt. Photo and voice transfers retry once if completion is not confirmed; text fragmentation does not have that whole-message confirmation.
+- When changing a fragment format, keep its logical message ID, sender and target association, index and count validation, conflicting-duplicate handling, assembly expiry, and completion receipt in sync. Both app versions need to understand the format. The firmware only forwards the encrypted outer frame and should not need a change unless that outer frame contract changes.
+- The chat stores a serialized completed attachment in `ChatMessage.body`. Update conversation previews, rendering, resend behavior, notification text, and local storage limits when adding another attachment type.
+
+For hardware checks, try both Nearby and LoRa, send at more than one bitrate or photo-size limit, interrupt a transfer, retry it, and confirm that the receiver only shows complete media. Note the phone, Android version, board, USB bridge, and radio settings used.
+
+## Background service and notifications
+
+- The native Android foreground service, notification channels, actions, and sound selection are in `android/app/src/main/kotlin/com/lora/hoptalk/`. Keep its method/event channels aligned with `NotificationSettingsService`.
+- Incoming messages from Nearby and LoRa share the same notification path. Check that tapping a notification opens the correct chat, inline reply reaches that contact, mute and app-wide pause are honored, and custom sounds use the right channel.
+- Android can stop or restrict background work because of force stop, battery controls, permissions, or radio state. Do not promise uninterrupted delivery in the UI or documentation.
+- Background changes should be checked on a physical Android device with the app foregrounded, backgrounded, screen locked, and explicitly force-stopped. Report which cases were tested.
 
 ## Cross-project protocol compatibility
 
@@ -104,7 +127,7 @@ The app contains a USB flasher (`lib/features/mesh_network/service/esp_flasher.d
 ### Working on the flasher
 
 - The flasher speaks the ESP32 ROM loader protocol over SLIP. Changes to opcodes, flash parameters (`kFlashSize`, block size, offset), baud rates, or the reset sequence can make a board fail to flash, or flash incorrectly. Test every such change on real hardware, with and without **Erase all flash**, and with a manual BOOT sequence.
-- The current limits are deliberate and documented in the README: classic ESP32, 4 MiB flash, offset `0x0`, a short list of USB-serial IDs. Do not widen the USB ID filter on its own. A wider filter without a chip check lets people flash a classic ESP32 image onto a chip it does not fit. If you add support for another board, add chip detection and flash size detection first, ship a matching image, and update the README table in the same pull request.
+- The current image is for a classic ESP32 with 4 MiB flash at offset `0x0`. The app enumerates supported USB serial devices without an app-level VID/PID whitelist, checks the ROM chip signature before writing, and shows raw USB IDs in the log when it cannot open a compatible serial driver. An unfamiliar vendor-specific USB bridge still needs a driver; changing `device_filter.xml` alone does not add one. If you add another chip or flash layout, provide a matching image, check the flash size and offsets, and update the README table in the same pull request.
 - Keep the MD5 verification and the clear error messages. Never report success without verification.
 - Do not remove the confirmation when the user leaves the screen during flashing.
 - Flasher logs are shown to the user and may be copied into issues. Do not put secrets in them.
@@ -177,7 +200,10 @@ For changes that touch the ESP32 path, check what applies and report the results
 - Connect and disconnect the ESP32 repeatedly. It should reconnect reliably, and the service must be found after the firmware's UUIDs change.
 - After connecting, the firmware should report the user ID list (snapshot), and later routing changes should arrive as add and remove updates.
 - Send a message from a phone to a contact that is outside Nearby range, through the gateway, and read it on the other side.
-- Send a message that is exactly at, and one that is over, the 147-byte text limit.
+- Send text that crosses a fragment boundary, including Bengali characters, and check that the receiver shows one complete message.
+- Send a photo and a voice note over Nearby and LoRa. Interrupt one transfer, retry it, and confirm that an incomplete attachment is not shown as complete.
+- Record voice notes at the lowest and highest bitrates, check playback on the other phone, and verify the 10-second limit.
+- Put the receiving app in the background and screen-lock the phone. Check the ongoing service notification, incoming Nearby and LoRa notifications, tap-to-open, quick reply, app pause, contact mute, and custom sound.
 - Check the behavior when the receiving phone does not know the sender, and when the gateway phone is not the sender.
 - Check that opening the chat produces a seen receipt that reaches the sender over LoRa.
 - Send several messages quickly and check that none are lost between the phone, the board queue, and the radio. Watch the board's serial log for `Queue or duplicate cache full` and `Duplicate cache full` lines.
@@ -197,6 +223,7 @@ Include:
 - Screenshots for visible UI changes, if helpful.
 - Android device/OS and hardware details for device-specific checks.
 - Any effect on BLE/LoRa compatibility, QR payload version, storage format, existing user data, or the bundled firmware image.
+- Any change to text/media fragment metadata, attachment size limits, completion receipts, retries, or Android notification actions.
 - Any change to what is encrypted, what is visible over the air, or what is stored on the device.
 - Clear note when hardware testing was not possible.
 
