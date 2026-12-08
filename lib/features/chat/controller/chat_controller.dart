@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:hop_talk/features/chat/models/chat_message.dart';
 import 'package:hop_talk/features/chat/service/chat_storage_service.dart';
+import 'package:hop_talk/features/chat/service/image_attachment_service.dart';
 import 'package:hop_talk/features/mesh_network/controller/mesh_network_controller.dart';
 
 class ChatController extends GetxController {
@@ -185,6 +187,28 @@ class ChatController extends GetxController {
     }
   }
 
+  Future<bool> sendImage(Uint8List bytes, {required int maxSizeKb}) async {
+    if (_isSending ||
+        !canSendMessage ||
+        !ImageAttachmentService.isValidSizeLimitKb(maxSizeKb) ||
+        bytes.length > maxSizeKb * 1024) {
+      return false;
+    }
+
+    _isSending = true;
+    try {
+      return await _mesh.broadcastMessage(
+        peerId,
+        ImageAttachmentService.encodeMessage(bytes, maxSizeKb: maxSizeKb),
+        false,
+        isImageTransfer: true,
+        imageSizeLimitKb: maxSizeKb,
+      );
+    } finally {
+      _isSending = false;
+    }
+  }
+
   Future<bool> resendLoraMessage(ChatMessage message) async {
     if (!isMine(message) ||
         message.loraPartsTotal == 0 ||
@@ -195,12 +219,17 @@ class ChatController extends GetxController {
 
     _isSending = true;
     try {
+      final bool isImage = ImageAttachmentService.isImageMessage(message.body);
       return await _mesh.broadcastMessage(
         peerId,
         message.body,
-        true,
+        !isImage,
         existingMessageId: message.messageId,
         existingTimestamp: message.timestamp,
+        isImageTransfer: isImage,
+        imageSizeLimitKb: ImageAttachmentService.messageSizeLimitKb(
+          message.body,
+        ),
       );
     } finally {
       _isSending = false;
