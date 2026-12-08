@@ -13,6 +13,7 @@ import 'package:get/get.dart';
 import 'package:hop_talk/features/chat/models/chat_message.dart';
 import 'package:hop_talk/features/chat/service/chat_storage_service.dart';
 import 'package:hop_talk/features/chat/service/image_attachment_service.dart';
+import 'package:hop_talk/features/chat/service/voice_attachment_service.dart';
 import 'package:hop_talk/features/home/controller/home_controller.dart';
 import 'package:hop_talk/features/setup/models/user_profile.dart';
 import 'package:hop_talk/features/mesh_network/service/crypto_service.dart';
@@ -132,6 +133,7 @@ class MeshNetworkController extends GetxController with WidgetsBindingObserver {
   final Map<String, LoraMessageAssembly> _loraMessageAssemblies = {};
   final Set<String> _completedLoraMessageIds = {};
   final Set<String> _completedImageMessageIds = {};
+  final Set<String> _completedVoiceMessageIds = {};
   final Map<String, Completer<bool>> _pendingImageAcks = {};
 
   final Map<String, RouteEntry> routingTable = {};
@@ -302,6 +304,7 @@ class MeshNetworkController extends GetxController with WidgetsBindingObserver {
     _loraMessageAssemblies.clear();
     _completedLoraMessageIds.clear();
     _completedImageMessageIds.clear();
+    _completedVoiceMessageIds.clear();
 
     isAdvertising.value = false;
     isDiscovering.value = false;
@@ -329,6 +332,9 @@ class LoraMessageAssembly {
   final int partCount;
   final int hopCount;
   final Map<int, Uint8List> parts = {};
+  bool isVoice = false;
+  int voiceDurationMs = 0;
+  int voiceBitrateKbps = 0;
   DateTime updatedAt = DateTime.now();
   Timer? expiryTimer;
 }

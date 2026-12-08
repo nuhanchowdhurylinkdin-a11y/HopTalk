@@ -30,6 +30,8 @@
 		<string>Hop Talk uses Bluetooth to connect to an ESP32 LoRa gateway for offline messaging.</string>
 		<key>NSBluetoothPeripheralUsageDescription</key>
 		<string>Hop Talk uses Bluetooth to connect to an ESP32 LoRa gateway for offline messaging.</string>
+		<key>NSMicrophoneUsageDescription</key>
+		<string>HopTalk uses the microphone to record voice notes you choose to send.</string>
 		<key>UIApplicationSceneManifest</key>
 		<dict>
 			<key>UIApplicationSupportsMultipleScenes</key>
