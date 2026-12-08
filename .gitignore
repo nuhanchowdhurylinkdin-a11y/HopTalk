@@ -53,3 +53,5 @@ app.*.map.json
 
 # Development guides and notes
 ESP32_BLE_LORA_GUIDE.md
+config.bat
+node_modules

@@ -23,6 +23,7 @@ dependencies:
   awesome_snackbar_content: ^0.1.8
   device_info_plus: ^13.3.0
   crypto: ^3.0.8
+  cryptography: ^2.9.0
   uuid: ^4.6.0
   hive: ^2.2.3
   shared_preferences: ^2.5.6
@@ -38,6 +39,8 @@ dependencies:
   qr_flutter: ^4.1.0
   mobile_scanner: ^7.5.0
   flutter_blue_plus: ^2.3.15
+  record: ^7.2.0
+  just_audio: ^0.10.6
   
 
 dev_dependencies:
