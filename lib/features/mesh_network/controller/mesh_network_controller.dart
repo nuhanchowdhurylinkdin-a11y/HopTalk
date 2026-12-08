@@ -12,6 +12,7 @@ import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:get/get.dart';
 import 'package:hop_talk/features/chat/models/chat_message.dart';
 import 'package:hop_talk/features/chat/service/chat_storage_service.dart';
+import 'package:hop_talk/features/chat/service/image_attachment_service.dart';
 import 'package:hop_talk/features/home/controller/home_controller.dart';
 import 'package:hop_talk/features/setup/models/user_profile.dart';
 import 'package:hop_talk/features/mesh_network/service/crypto_service.dart';
@@ -130,6 +131,8 @@ class MeshNetworkController extends GetxController with WidgetsBindingObserver {
   final int _maxCacheSize = 200;
   final Map<String, LoraMessageAssembly> _loraMessageAssemblies = {};
   final Set<String> _completedLoraMessageIds = {};
+  final Set<String> _completedImageMessageIds = {};
+  final Map<String, Completer<bool>> _pendingImageAcks = {};
 
   final Map<String, RouteEntry> routingTable = {};
 
@@ -274,6 +277,10 @@ class MeshNetworkController extends GetxController with WidgetsBindingObserver {
     _esp32ConnectionSub?.cancel();
     _esp32DataSub?.cancel();
     _esp32Ble.dispose();
+    for (final Completer<bool> ack in _pendingImageAcks.values) {
+      if (!ack.isCompleted) ack.complete(false);
+    }
+    _pendingImageAcks.clear();
     super.onClose();
   }
 
@@ -294,6 +301,7 @@ class MeshNetworkController extends GetxController with WidgetsBindingObserver {
     }
     _loraMessageAssemblies.clear();
     _completedLoraMessageIds.clear();
+    _completedImageMessageIds.clear();
 
     isAdvertising.value = false;
     isDiscovering.value = false;

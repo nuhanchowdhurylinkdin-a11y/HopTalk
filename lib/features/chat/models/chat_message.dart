@@ -36,6 +36,15 @@ class ChatMessage {
   @HiveField(9, defaultValue: false)
   final bool loraSendFailed;
 
+  @HiveField(10, defaultValue: 0)
+  final int loraAttempt;
+
+  @HiveField(11, defaultValue: 0)
+  final int loraRetryCountdownSeconds;
+
+  @HiveField(12, defaultValue: '')
+  final String loraTransferStatus;
+
   const ChatMessage({
     required this.messageId,
     required this.senderId,
@@ -47,6 +56,9 @@ class ChatMessage {
     this.loraPartsTotal = 0,
     this.loraPartsSent = 0,
     this.loraSendFailed = false,
+    this.loraAttempt = 0,
+    this.loraRetryCountdownSeconds = 0,
+    this.loraTransferStatus = '',
   });
 
   ChatMessage copyWith({
@@ -54,6 +66,9 @@ class ChatMessage {
     int? loraPartsTotal,
     int? loraPartsSent,
     bool? loraSendFailed,
+    int? loraAttempt,
+    int? loraRetryCountdownSeconds,
+    String? loraTransferStatus,
   }) {
     return ChatMessage(
       messageId: messageId,
@@ -66,6 +81,10 @@ class ChatMessage {
       loraPartsTotal: loraPartsTotal ?? this.loraPartsTotal,
       loraPartsSent: loraPartsSent ?? this.loraPartsSent,
       loraSendFailed: loraSendFailed ?? this.loraSendFailed,
+      loraAttempt: loraAttempt ?? this.loraAttempt,
+      loraRetryCountdownSeconds:
+          loraRetryCountdownSeconds ?? this.loraRetryCountdownSeconds,
+      loraTransferStatus: loraTransferStatus ?? this.loraTransferStatus,
     );
   }
 }
